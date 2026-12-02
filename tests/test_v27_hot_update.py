@@ -281,3 +281,38 @@ def test_restart_preserves_worker_arguments(monkeypatch, platform, tmp_path):
     (command, child_env), = calls
     assert command == [sys.executable, "-m", "proofmesh.cli", "verifier-worker", *argv]
     assert "PYTHONPATH" not in child_env and child_env["PYTHONSAFEPATH"] == "1"
+
+
+@pytest.mark.parametrize("blocked_stage", ["install", "version"])
+def test_upgrade_bounds_subprocess_wait(monkeypatch, blocked_stage):
+    monkeypatch.setattr(updater, "INSTALL_TIMEOUT", .05)
+    monkeypatch.setattr(updater, "VERSION_CHECK_TIMEOUT", .05)
+    calls = []
+
+    def runner(command, **options):
+        stage = "install" if not calls else "version"
+        calls.append(stage)
+        if stage == blocked_stage:
+            # Use a real child: without a timeout it returns success after sleeping.
+            subprocess.run([sys.executable, "-c", "import time; time.sleep(.3)"],
+                           timeout=options.get("timeout"), check=True)
+        return subprocess.CompletedProcess(command, 0, "2.7.0\n", "")
+
+    result = updater.perform_upgrade("2.7.0", runner=runner)
+    assert not result["ok"] and "timed out" in result["error"]
+    assert calls == (["install"] if blocked_stage == "install" else ["install", "version"])
+    instance = worker.VerifierWorker("http://localhost", backend="mock", auto_update=True,
+                                    upgrader=lambda *args, **kwargs: result)
+    instance._pending_update = "9.0.0"
+    instance._drain_and_upgrade()
+    assert instance._pending_update is None and not instance.stop_event.is_set()
+    assert instance._update_cooldown_until > time.monotonic()
+    requests = []
+
+    def post(path, *args, **kwargs):
+        requests.append(path)
+        return {"job": None}
+
+    monkeypatch.setattr(instance, "_post", post)
+    assert instance.run_once() is False
+    assert requests == ["jobs/claim"]

@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from . import __version__
 
 DEFAULT_UPGRADE_REPO = "https://github.com/zhu-chen/ProofMesh.git"
+INSTALL_TIMEOUT = 600
+VERSION_CHECK_TIMEOUT = 30
 SEMVER = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
 
 
@@ -70,7 +72,8 @@ def perform_upgrade(target_version, *, source=None, python_executable=None, runn
         result["target_version"] = target
         spec = result["spec"] = build_upgrade_spec(target, source)
         options = dict(capture_output=True, text=True, check=False)
-        installed = run([py, "-m", "pip", "install", "--quiet", "--upgrade", spec], **options)
+        installed = run([py, "-m", "pip", "install", "--quiet", "--upgrade", spec],
+                        timeout=INSTALL_TIMEOUT, **options)
         if installed.returncode:
             result["error"] = installed.stderr.strip() or f"pip exited with {installed.returncode}"
             return result
@@ -79,7 +82,7 @@ def perform_upgrade(target_version, *, source=None, python_executable=None, runn
         env.pop("PYTHONPATH", None)
         with tempfile.TemporaryDirectory() as cwd:
             checked = run([py, "-c", "import proofmesh; print(proofmesh.__version__)"],
-                          cwd=cwd, env=env, **options)
+                          cwd=cwd, env=env, timeout=VERSION_CHECK_TIMEOUT, **options)
         if checked.returncode:
             result["error"] = checked.stderr.strip() or "installed version check failed"
             return result

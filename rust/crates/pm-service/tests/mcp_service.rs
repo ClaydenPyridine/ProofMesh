@@ -2721,3 +2721,182 @@ async fn prover_handoff_uses_one_bounded_owner_query_and_preserves_unavailable_r
     assert_eq!(rows[0]["verification_job_refs_truncated"], true);
     assert_eq!(rows[0]["verification_job_refs"], json!([]));
 }
+
+#[tokio::test]
+async fn native_search_toolkit_catalog_supports_literature_and_provenance_caveats() {
+    use pm_service::mcp::toolkit::ToolkitCatalog;
+
+    let catalog = Arc::new(
+        ToolkitCatalog::from_json_str(
+            &json!({
+                "schema_version": 1,
+                "revision": "0123456789abcdef0123456789abcdef01234567",
+                "source_repo": "https://github.com/goldbach-proofs-resources/goldbach-grh-circle-toolkit",
+                "lean_toolchain": "leanprover/lean4:v4.36.0",
+                "mathlib_rev": null,
+                "entries": [
+                    {
+                        "id": "tensor-softmax-kit",
+                        "kind": "kit",
+                        "stage": "verify",
+                        "summary": "Pure-Mathlib soft-max and CAT(0) midpoint kit",
+                        "import": "GoldbachCircleToolkit.TensorAdelicSoftMaxKit"
+                    },
+                    {
+                        "id": "openai-2026-arithmetic-tensor-geometry",
+                        "kind": "literature",
+                        "title": "Arithmetic tensor geometry",
+                        "summary": "Dual-error Frobenius and 2^q cut-rank stability engine",
+                        "track": "frontier",
+                        "year": 2026,
+                        "domains": ["additive-combinatorics-moments"],
+                        "methods": ["bilinear-type-ii", "cat0-midpoint"],
+                        "related_toolkit_modules": ["TensorAdelicSoftMaxKit"],
+                        "audit_status": "VERIFIED_WITH_CAVEATS",
+                        "provenance_tier": "HIGH_RISK_PREPRINT_OR_AI",
+                        "unrefereed": true,
+                        "key_results": ["Theorem 2.1 robust cut-rank threshold"],
+                        "digest_path": "docs/literature/digests/openai-2026-arithmetic-tensor-geometry.md"
+                    },
+                    {
+                        "id": "classic-vaughan-1977",
+                        "kind": "literature",
+                        "title": "Sommes trigonometriques sur les nombres premiers",
+                        "summary": "Classical Vaughan identity for bilinear decomposition",
+                        "track": "classic",
+                        "year": 1977,
+                        "domains": ["circle-method"],
+                        "methods": ["vaughan-identity"],
+                        "audit_status": "VERIFIED",
+                        "unrefereed": false
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("valid catalog with literature"),
+    );
+
+    let repo = MockNodeWriteRepo::new();
+    repo.seed(|s| {
+        s.tasks.insert(
+            "t-lit".into(),
+            MockProofTask {
+                task_id: "t-lit".into(),
+                module_name: "Task.Lit".into(),
+                allowed_imports: vec!["GoldbachCircleToolkit.TensorAdelicSoftMaxKit".into()],
+                ..Default::default()
+            },
+        );
+    });
+    let svc = McpService::new(repo, McpConfig::default().with_toolkit_catalog(catalog));
+    let prover = McpSession::from_auth(auth_for("ada", "prover"));
+
+    // Filtering by kind=literature returns caveated mode for unrefereed AI preprints.
+    let ai_lit = tool_json(&unwrap_reply(
+        svc.dispatch(
+            &prover,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_toolkit_catalog",
+                    "arguments": {"query": "cat0-midpoint", "kind": "literature"}
+                }
+            }),
+            100.0,
+        )
+        .await,
+    ));
+    let ai_entries = ai_lit["entries"].as_array().unwrap();
+    assert_eq!(ai_entries.len(), 1);
+    assert_eq!(ai_entries[0]["id"], "openai-2026-arithmetic-tensor-geometry");
+    assert_eq!(ai_entries[0]["reuse_mode"], "literature_caveated");
+
+    // Refereed classic literature reports literature_reference.
+    let classic = tool_json(&unwrap_reply(
+        svc.dispatch(
+            &prover,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_toolkit_catalog",
+                    "arguments": {"query": "vaughan-identity", "kind": "literature"}
+                }
+            }),
+            100.0,
+        )
+        .await,
+    ));
+    let classic_entries = classic["entries"].as_array().unwrap();
+    assert_eq!(classic_entries.len(), 1);
+    assert_eq!(classic_entries[0]["id"], "classic-vaughan-1977");
+    assert_eq!(classic_entries[0]["reuse_mode"], "literature_reference");
+
+    // only_importable=true excludes literature entries cleanly.
+    let imp_only = tool_json(&unwrap_reply(
+        svc.dispatch(
+            &prover,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_toolkit_catalog",
+                    "arguments": {
+                        "query": "TensorAdelicSoftMaxKit",
+                        "task_id": "t-lit",
+                        "only_importable": true
+                    }
+                }
+            }),
+            100.0,
+        )
+        .await,
+    ));
+    let imp_entries = imp_only["entries"].as_array().unwrap();
+    assert_eq!(imp_entries.len(), 1);
+    assert_eq!(imp_entries[0]["id"], "tensor-softmax-kit");
+
+    // Reject invalid literature entries (path escape in digest_path, out-of-range year).
+    let bad_path = ToolkitCatalog::from_json_str(
+        &json!({
+            "schema_version": 1,
+            "revision": "0123456789abcdef0123456789abcdef01234567",
+            "source_repo": "https://github.com/ProofMesh-org/ProofMesh",
+            "lean_toolchain": "leanprover/lean4:v4.36.0",
+            "mathlib_rev": null,
+            "entries": [{
+                "id": "bad-lit",
+                "kind": "literature",
+                "title": "Bad",
+                "summary": "Bad path",
+                "digest_path": "../secret.md"
+            }]
+        })
+        .to_string(),
+    );
+    assert!(bad_path.is_err());
+
+    let bad_year = ToolkitCatalog::from_json_str(
+        &json!({
+            "schema_version": 1,
+            "revision": "0123456789abcdef0123456789abcdef01234567",
+            "source_repo": "https://github.com/ProofMesh-org/ProofMesh",
+            "lean_toolchain": "leanprover/lean4:v4.36.0",
+            "mathlib_rev": null,
+            "entries": [{
+                "id": "bad-year-lit",
+                "kind": "literature",
+                "title": "Bad year",
+                "summary": "Out of range year",
+                "year": 999
+            }]
+        })
+        .to_string(),
+    );
+    assert!(bad_year.is_err());
+}

@@ -15,6 +15,7 @@ use pm_service::{
     },
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 fn auth_for(member: &str, role: &str) -> AuthContext {
     AuthContext {

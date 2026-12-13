@@ -2881,12 +2881,12 @@ async fn native_search_verified_lemmas_discovers_and_ranks_cluster_tools() {
                 "method": "tools/call",
                 "params": {
                     "name": "search_verified_lemmas",
-                    "arguments": { "query": "pm_tok_secret123456" }
+                    "arguments": { "query": "pmi_aaaaaaaaaaaaaaaaaaaaaaaa" }
                 }
             }),
             now,
         )
         .await,
     );
-    assert_eq!(cred["error"]["code"], -32602);
+    assert_eq!(cred["result"]["isError"], true);
 }

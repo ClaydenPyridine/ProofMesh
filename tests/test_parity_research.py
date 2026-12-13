@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,7 +46,8 @@ class ParityResearchTests(unittest.TestCase):
                              {k: v for k, v in expected.items() if not isinstance(v, float)})
             for key, value in actual.items():
                 if isinstance(value, float):
-                    self.assertAlmostEqual(value, expected[key], delta=1e-9)
+                    self.assertTrue(math.isclose(value, expected[key], rel_tol=1e-12,
+                                                  abs_tol=1e-9), key)
         self.assertEqual(first["proof_status"], "numerical")
         self.assertEqual(len(first["rows"]), 4)
         self.assertIn("No deduction", first["deduction"])

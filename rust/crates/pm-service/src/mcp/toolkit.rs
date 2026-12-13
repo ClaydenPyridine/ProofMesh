@@ -127,7 +127,9 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
         .get("kind")
         .and_then(Value::as_str)
         .filter(|k| matches!(*k, "kit" | "barrier" | "literature" | "research"))
-        .ok_or_else(|| "toolkit catalog kind must be kit, barrier, literature, or research".to_string())?;
+        .ok_or_else(|| {
+            "toolkit catalog kind must be kit, barrier, literature, or research".to_string()
+        })?;
     let (required, allowed): (&[&str], &[&str]) = match kind {
         "kit" => (
             &["id", "kind", "stage", "summary"],
@@ -165,10 +167,34 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
             ],
         ),
         "research" => (
-            &["id", "kind", "title", "summary", "status", "target_task", "target_node",
-              "deduction", "required_saving", "missing_inputs", "report_sha256"],
-            &["id", "kind", "title", "summary", "status", "target_task", "target_node",
-              "deduction", "required_saving", "missing_inputs", "report_sha256", "report_path", "tags"],
+            &[
+                "id",
+                "kind",
+                "title",
+                "summary",
+                "status",
+                "target_task",
+                "target_node",
+                "deduction",
+                "required_saving",
+                "missing_inputs",
+                "report_sha256",
+            ],
+            &[
+                "id",
+                "kind",
+                "title",
+                "summary",
+                "status",
+                "target_task",
+                "target_node",
+                "deduction",
+                "required_saving",
+                "missing_inputs",
+                "report_sha256",
+                "report_path",
+                "tags",
+            ],
         ),
         _ => (
             &["id", "kind", "title", "summary"],
@@ -251,7 +277,15 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
             );
         }
         if let Some(val) = obj.get("checked_signature") {
-            entry.insert("checked_signature".into(), json!(validate_text(val, "checked_signature", MAX_STRING_BYTES, false)?));
+            entry.insert(
+                "checked_signature".into(),
+                json!(validate_text(
+                    val,
+                    "checked_signature",
+                    MAX_STRING_BYTES,
+                    false
+                )?),
+            );
         }
         if let Some(val) = obj.get("import") {
             let imp = val
@@ -309,22 +343,48 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
             }
         }
     } else if kind == "research" {
-        for field in ["title", "target_task", "target_node", "deduction", "required_saving"] {
-            entry.insert(field.into(), json!(validate_text(&obj[field], field, MAX_STRING_BYTES, false)?));
+        for field in [
+            "title",
+            "target_task",
+            "target_node",
+            "deduction",
+            "required_saving",
+        ] {
+            entry.insert(
+                field.into(),
+                json!(validate_text(&obj[field], field, MAX_STRING_BYTES, false)?),
+            );
         }
         let status = validate_text(&obj["status"], "status", 128, false)?;
         if status != "numerical" && status != "conditional" && status != "lean_checked_reduction" {
             return Err("invalid research status".into());
         }
         entry.insert("status".into(), json!(status));
-        let digest = obj["report_sha256"].as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(|| "invalid research report_sha256".to_string())?;
+        let digest = obj["report_sha256"]
+            .as_str()
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| "invalid research report_sha256".to_string())?;
         entry.insert("report_sha256".into(), json!(digest));
-        entry.insert("missing_inputs".into(), json!(validate_string_list(&obj["missing_inputs"], "missing_inputs", 32, 1024)?));
+        entry.insert(
+            "missing_inputs".into(),
+            json!(validate_string_list(
+                &obj["missing_inputs"],
+                "missing_inputs",
+                32,
+                1024
+            )?),
+        );
         if let Some(val) = obj.get("report_path") {
-            entry.insert("report_path".into(), json!(validate_relative_path(val, "report_path")?));
+            entry.insert(
+                "report_path".into(),
+                json!(validate_relative_path(val, "report_path")?),
+            );
         }
         if let Some(val) = obj.get("tags") {
-            entry.insert("tags".into(), json!(validate_string_list(val, "tags", 32, 256)?));
+            entry.insert(
+                "tags".into(),
+                json!(validate_string_list(val, "tags", 32, 256)?),
+            );
         }
     } else {
         entry.insert(
@@ -885,14 +945,40 @@ mod research_tests {
             }]
         });
         let catalog = ToolkitCatalog::from_json_str(&raw.to_string()).unwrap();
-        let result = catalog.search("short2_simultaneous_peaks", None, None,
-                                    &SignatureIndex::default(), None, Some("research"), None,
-                                    false, 5, 0).unwrap();
+        let result = catalog
+            .search(
+                "short2_simultaneous_peaks",
+                None,
+                None,
+                &SignatureIndex::default(),
+                None,
+                Some("research"),
+                None,
+                false,
+                5,
+                0,
+            )
+            .unwrap();
         assert_eq!(result["entries"][0]["reuse_mode"], "research_reference");
         assert_eq!(result["entries"][0]["status"], "numerical");
-        assert_eq!(result["entries"][0]["deduction"], "No implication to the peak bound");
-        let importable = catalog.search("parity", None, None, &SignatureIndex::default(), None,
-                                        None, None, true, 5, 0).unwrap();
+        assert_eq!(
+            result["entries"][0]["deduction"],
+            "No implication to the peak bound"
+        );
+        let importable = catalog
+            .search(
+                "parity",
+                None,
+                None,
+                &SignatureIndex::default(),
+                None,
+                None,
+                None,
+                true,
+                5,
+                0,
+            )
+            .unwrap();
         assert_eq!(importable["entries"].as_array().unwrap().len(), 0);
     }
 

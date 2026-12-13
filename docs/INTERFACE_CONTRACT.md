@@ -57,7 +57,18 @@ Rust 接管 `GET /api/health` 时，身份、角色和版本由 Rust Host 返回
 Host 只允许将已有的 `draft_verifier` 提升为 `trusted_verifier`，返回 `promoted_devices` 设备数。
 绑定不存在返回 404，角色变化或已提升返回 409。客户端应刷新成员列表，禁止自动重试为普通角色修改。
 
-### 2.4 设备登录（GitHub OAuth）
+### 2.4 GitHub 网页与设备登录
+
+Rust `pm-host` 原生处理下列四条网页路由，无需 Python fallback 或 `github-device` 路由组。
+启用需 PostgreSQL、`PROOFMESH_RUST_GITHUB_LOGIN=1`、`PROOFMESH_GITHUB_CLIENT_ID`、
+`PROOFMESH_GITHUB_CLIENT_SECRET` 和规范 HTTPS `PROOFMESH_ORIGIN`（本地回环可用 HTTP）。
+缺少 origin 时仅禁用网页登录。两种 Cookie 均使用 `Path=/; Secure; HttpOnly; SameSite=Lax`。
+
+- `GET /auth/github/start` 设置 600 秒的 `__Host-proofmesh_state`，302 到 GitHub（PKCE S256）。可传 URL 编码的站内绝对路径 `next`，默认 `/`，非法路径返回 400。
+- `GET /auth/github/callback` 一次性消费与 Cookie 匹配的 state，签发 8 小时的 `__Host-proofmesh_session`，302 回到原路径。MCP 客户端的 `/oauth/authorize?...` 查询串原样保留，仍需成员确认授权。状态不符、过期或重放返回 403，上游失败返回 503。
+- `GET /auth/github/session` 接受网页 Cookie 或显式 Bearer（优先），返回 `{"login":"octo","bound":true}`。未绑定时保留用户名，未登录、过期或成员资格已移除时返回 `{"login":null,"bound":false}`。
+- `POST /auth/github/logout` 接受 `{}`，Cookie 请求要求 Origin 匹配，失败返回 403。成功吊销当前网页会话，清除 Cookie 并返回 `{"ok":true}`。
+
 `/auth/github/`：`start` `callback` `session` `account` `logout`；设备流 `device/start` `device/poll`
 `device/activate`。登录限流 429；cookie 无效 403；登录禁用 404。
 
@@ -89,11 +100,11 @@ Rust 接管 `POST /api/tasks/<task>/policy` 时，任一探索字段（`explorat
 `RESEARCH_TOOLS` 等常量）。协议方法（非角色工具）：`initialize` `ping` `tools/list` `tools/call`。
 `verifier` / `trusted_verifier` / `draft_verifier` 角色不可访问 MCP（JSON-RPC -32003）。
 
-- **PROVER_TOOLS（26）**：get_decomposition_guide, list_global_notices, acknowledge_global_notice,
+- **PROVER_TOOLS（27）**：get_decomposition_guide, list_global_notices, acknowledge_global_notice,
   report_presence, propose_replan, list_replan_proposals, get_model_tiers, post_note, list_notes,
-  get_allowed_import_signatures, search_task_imports, search_toolkit_catalog, list_failure_history,
-  list_open_nodes, list_active_leases, claim_next_node, claim_node, verify_draft, submit_proof,
-  get_verification_job, submit_skeleton, submit_refinement, save_checkpoint, report_failure,
+  get_allowed_import_signatures, search_task_imports, search_toolkit_catalog, search_verified_lemmas,
+  list_failure_history, list_open_nodes, list_active_leases, claim_next_node, claim_node, verify_draft,
+  submit_proof, get_verification_job, submit_skeleton, submit_refinement, save_checkpoint, report_failure,
   renew_lease, get_lease_status
 - **PLANNER_TOOLS（21）**：run_red_team_audit, get_metacognition_report, reflect_route,
   review_replan_proposal, set_node_dispatch, resolve_failure_aggregate, set_node_routing,
@@ -126,9 +137,9 @@ Rust 接管 `POST /api/tasks/<task>/policy` 时，任一探索字段（`explorat
 - `submission_id`：显式提交标识；仅显式提交（explicit_submission）时返回，否则从响应中省略。
 - `job_id`：`public_verification_jobs` 的异步验证作业标识；作业持有判定用
   job_id＋runner＋`runner_expires_at > now`；`wait_seconds=0` 时入队即返 job。
-- `claim_node` / `claim_next_node` 的 `checkpoint_status` 为 `saved` 或 `empty`；空 checkpoint 附
-  `checkpoint_warning`，表示没有可复用的 Lean 前缀，调用方不应假定能恢复此前证明。
-- 原生 `save_checkpoint` 的空白输入会保留已有代码。兼容服务收到仅含备注的结构化保存时，提示新检查点没有可复用的代码。
+- `claim_node` / `claim_next_node` 在空 checkpoint 时附 `checkpoint_note`，表示没有可复用的 Lean 前缀；
+  调用方应从命题/指引重推或向前任 Prover 索要导出。该字段与 `save_checkpoint` 的 `checkpoint_warning` 对齐。
+- 原生 `save_checkpoint` 的空白输入会保留已有代码，并返回 `checkpoint_warning`；兼容服务收到仅含备注的结构化保存时，同样提示新检查点没有可复用的代码。
 - `list_open_nodes`、`claim_node`、`claim_next_node` 与兼容服务 `list_failure_history` 的交接记录，
   以及 `get_task_overview` 的 `failure_history` 与节点 `negative_cache`，在文本引用 `vj_*` 作业时返回
   `verification_job_refs`；其中 `caller_readable` 表示当前会话调用 `get_verification_job` 是否能通过
@@ -231,3 +242,29 @@ cargo run --locked --manifest-path rust/Cargo.toml -p pm-tools --bin check-summa
 
 - `/api/internal/proofmesh/heartbeat` 首次登记上传 start 数组，每项含 uid、handle、desk、gap，切换时携带旧 lease_id。稳定期仅上传 renew 租约编号数组。单批至多 100 人，响应仅含确认、变动及失效编号。
 - `/api/internal/proofmesh/distributions` 上传 desk、gap、submission_id、run_id、version、total 和 members。members 为 UID、登录名、权重三元组列表。服务端返回 pending、no_credit 或 posted 和按 UID 归集的 awards。主站从权威记录获得分值，拒绝客户端指定金额。
+
+## MCP OAuth 2.1
+
+当 `mcp` Rust 路由组启用时，Engine 提供 RFC 9728 资源元数据（两个
+`/.well-known/oauth-protected-resource` 路径）、RFC 8414 授权服务器元数据、
+RFC 7591 动态客户端注册、强制 S256 PKCE 的 `/oauth/authorize` 与
+`/oauth/token`，以及 RFC 7009 `/oauth/revoke`。`POST /mcp` 的未授权响应包含
+`WWW-Authenticate` 资源元数据发现头，适配 ChatGPT Dot 与 Claude Web。
+
+OAuth 授权关联现有 `__Host-proofmesh_session` 对应的成员身份。确认页允许成员
+选择当前角色的降权子集，授权记录独立于 Agent 实例，因此一个客户端可并发多个
+Agent。访问令牌校验时与成员当前角色求交集，成员角色变化会即时收紧权限。旧的
+`PROOFMESH_TOKEN`、成员令牌和设备流路径保持原有鉴权入口。
+
+OAuth 相关表由追加迁移 0011 `mcp-oauth` 引入，迁移只允许追加，不能修改历史版本。
+
+部署时设置对外 HTTPS 地址 `PROOFMESH_ORIGIN`，启用 `PROOFMESH_RUST_GITHUB_LOGIN`
+和 `mcp` 路由组，并确保已有 GitHub Web 登录入口可用。未登录时跳转到
+`/auth/github/start`，通过 `next` 保留授权请求。确认表单的 CSRF 签名绑定
+当前会话、成员和授权参数，10 分钟有效。公开客户端使用 `none`，回调地址须为
+HTTPS 或回环 HTTP，换码时须匹配注册的回调和授权时提供的 `resource`。
+
+授权码有效期为 5 分钟，访问令牌为 1 小时，刷新令牌为 30 天。数据库只保存
+授权码和令牌的 SHA-256 摘要。刷新后重用旧刷新令牌或向 `POST /oauth/revoke`
+提交任一令牌会撤销该授权族。成员可使用 Web 会话通过 `GET /api/me/oauth-tokens`
+查看记录，使用 `DELETE /api/me/oauth-tokens/{id}` 撤销对应授权族。

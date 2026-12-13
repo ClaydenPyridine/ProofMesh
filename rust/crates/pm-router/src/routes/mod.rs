@@ -6,10 +6,12 @@
 pub mod account;
 pub mod auth;
 pub mod dispatch;
+pub mod github;
 pub mod health;
 pub mod live;
 pub mod mcp;
 pub mod metrics;
+pub mod oauth;
 pub mod planner;
 pub mod runtime;
 pub mod tasks;

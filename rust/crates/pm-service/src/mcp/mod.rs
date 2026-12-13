@@ -13,7 +13,8 @@ use crate::mcp::catalog::{
     FAILURE_CLASSES, MCP_PROTOCOL_VERSIONS, NOTE_KINDS,
 };
 use crate::mcp::signatures::{
-    extension_module, signature_index_ready, SignatureError, SignatureIndex, DEFAULT_RESULTS,
+    extension_module, signature_index_ready, tokenize_needle, SignatureError, SignatureIndex,
+    DEFAULT_RESULTS, MAX_QUERY_BYTES,
 };
 use crate::mcp::skeleton::{check_scoped_fragment, expand_skeleton, validate_module_names};
 use crate::mcp::toolkit::ToolkitCatalog;
@@ -27,8 +28,8 @@ use pm_domain::{
     CommitDecompositionRequest, DomainError, EnqueueVerificationJobRequest, ListNotesQuery,
     ModuleSolvability, NodeSummaryRecord, OverviewNegativeCacheRecord, OverviewNodeRecord,
     PostNoteRequest, PublicVerificationJobRecord, RenewLeaseRequest, ReportFailureRequest,
-    ReportPresenceRequest, SaveCheckpointRequest, TaskFailureClassRecord, TaskOverviewBundle,
-    TaskSolvability, TaskSummaryRecord, HOST_VERSION,
+    ReportPresenceRequest, SaveCheckpointRequest, SearchVerifiedLemmasQuery,
+    TaskFailureClassRecord, TaskOverviewBundle, TaskSolvability, TaskSummaryRecord, HOST_VERSION,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -1451,6 +1452,9 @@ const VERIFICATION_JOB_PRIVATE_DENIAL: &str = "verification job belongs to anoth
     quoted in a shared record is not necessarily readable: rely on the record's \\
     own summary, or ask its author to re-verify or export reusable checkpoint code";
 
+const EMPTY_CHECKPOINT_NOTE: &str = "no reusable checkpoint code saved for this node; \
+    re-derive from statement/guidance or request an export from the previous prover";
+
 const EMPTY_CHECKPOINT_WARNING: &str =
     "No new checkpoint code was supplied. Any existing code is retained.";
 
@@ -1614,7 +1618,7 @@ fn project_job_refs(
     (refs, truncated)
 }
 
-fn annotate_checkpoint_status(payload: &mut Value) {
+fn annotate_empty_checkpoint(payload: &mut Value) {
     // The compatibility Host stores note/partial_code/helpers as JSON.
     // A nonempty serialized note is not a reusable proof prefix.
     let raw = payload
@@ -1627,14 +1631,8 @@ fn annotate_checkpoint_status(payload: &mut Value) {
         .and_then(|v| v.get("partial_code"))
         .and_then(Value::as_str)
         .unwrap_or(raw);
-    let empty = code.trim().is_empty();
-    if empty {
-        payload["checkpoint_status"] = json!("empty");
-        payload["checkpoint_warning"] = json!(
-            "No reusable Lean code was saved in the checkpoint; do not assume a prior prefix can be recovered."
-        );
-    } else {
-        payload["checkpoint_status"] = json!("saved");
+    if code.trim().is_empty() {
+        payload["checkpoint_note"] = json!(EMPTY_CHECKPOINT_NOTE);
     }
 }
 
@@ -2218,7 +2216,7 @@ impl<R: NodeWriteRepository> McpService<R> {
                     .await
                     .map_err(DataError::into_domain)?;
                 let mut payload = json!(lease);
-                annotate_checkpoint_status(&mut payload);
+                annotate_empty_checkpoint(&mut payload);
                 self.annotate_handoffs(session, std::slice::from_mut(&mut payload))
                     .await;
                 Ok(payload)
@@ -2265,7 +2263,7 @@ impl<R: NodeWriteRepository> McpService<R> {
                 Ok(match lease {
                     Some(lease) => {
                         let mut reply = json!(lease);
-                        annotate_checkpoint_status(&mut reply);
+                        annotate_empty_checkpoint(&mut reply);
                         self.annotate_handoffs(session, std::slice::from_mut(&mut reply))
                             .await;
                         reply["dispatched"] = json!(true);
@@ -2847,10 +2845,140 @@ impl<R: NodeWriteRepository> McpService<R> {
                 ToolkitSearchOutcome::Local(result) => Ok(result),
                 ToolkitSearchOutcome::RequiresUpstream => Err(NativeToolError::RequiresUpstream),
             },
+            "search_verified_lemmas" => self
+                .search_verified_lemmas(args)
+                .await
+                .map_err(NativeToolError::Domain),
             _ => Err(NativeToolError::Domain(DomainError::Internal(format!(
                 "tool {tool_name} is not wired natively"
             )))),
         }
+    }
+
+    /// Cross-task verified lemma & `tool-kit` discovery (`search_verified_lemmas`).
+    pub async fn search_verified_lemmas(&self, args: &Value) -> Result<Value, DomainError> {
+        const VERIFIED_LEMMAS_POLICY: &str = "Cluster-verified Lean lemmas returned here passed \
+            L1 verification in their source tasks. Reuse as inspiration, adapt into helpers or \
+            shared_prelude, or import the source module once MERGED and listed in allowed_imports.";
+        const MAX_VERIFIED_LEMMA_RESULTS: i64 = 20;
+        const PROOF_SNIPPET_MAX_BYTES: usize = 1024;
+
+        reject_embedded_credentials(args)?;
+        let query = required_str(args, "query")?.trim();
+        if query.is_empty() || query.len() > MAX_QUERY_BYTES {
+            return Err(DomainError::BadRequest(format!(
+                "query must be 1..={MAX_QUERY_BYTES} bytes"
+            )));
+        }
+        let query_lower = query.to_ascii_lowercase();
+        let tokens = tokenize_needle(&query_lower);
+        if tokens.is_empty() {
+            return Err(DomainError::BadRequest(
+                "query must contain at least one searchable token".into(),
+            ));
+        }
+        let task_id = optional_nonempty_str(args, "task_id")?
+            .map(validate_task_id)
+            .transpose()?
+            .map(str::to_string);
+        let tag = optional_nonempty_str(args, "tag")?.map(|t| t.trim().to_ascii_lowercase());
+        let only_merged = optional_bool(args, "only_merged")?.unwrap_or(false);
+        let include_proof = optional_bool(args, "include_proof")?.unwrap_or(false);
+        let limit_raw = optional_i64(args, "limit")?.unwrap_or(10);
+        if !(1..=MAX_VERIFIED_LEMMA_RESULTS).contains(&limit_raw) {
+            return Err(DomainError::BadRequest(format!(
+                "limit must be between 1 and {MAX_VERIFIED_LEMMA_RESULTS}"
+            )));
+        }
+        let limit = limit_raw as usize;
+
+        let repo_query = SearchVerifiedLemmasQuery {
+            tokens: tokens.clone(),
+            task_id,
+            tag: tag.clone(),
+            only_merged,
+            limit,
+        };
+        let candidates = self
+            .repo
+            .search_verified_lemmas(&repo_query)
+            .await
+            .map_err(DataError::into_domain)?;
+
+        let mut scored = Vec::new();
+        for item in candidates {
+            if let Some(ref want_tag) = tag {
+                if !item
+                    .tags
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(want_tag.as_str()))
+                {
+                    continue;
+                }
+            }
+            let stmt_lower = item.statement.to_ascii_lowercase();
+            let node_lower = item.node_id.to_ascii_lowercase();
+            let haystack = format!(
+                "{} {} {} {} {}",
+                stmt_lower,
+                node_lower,
+                item.task_id.to_ascii_lowercase(),
+                item.module_name.to_ascii_lowercase(),
+                item.tags.join(" ").to_ascii_lowercase()
+            );
+            if !tokens.iter().all(|tok| haystack.contains(tok.as_str())) {
+                continue;
+            }
+            let is_toolkit = item.tags.iter().any(|t| t.eq_ignore_ascii_case("tool-kit"));
+            let is_merged = item.task_status == "MERGED";
+            let stmt_hits = tokens
+                .iter()
+                .filter(|tok| {
+                    stmt_lower.contains(tok.as_str()) || node_lower.contains(tok.as_str())
+                })
+                .count();
+            scored.push((is_toolkit, is_merged, item.is_root, stmt_hits, item));
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.4.task_id.cmp(&b.4.task_id))
+                .then_with(|| a.4.node_id.cmp(&b.4.node_id))
+        });
+
+        let total_matches = scored.len();
+        let results: Vec<Value> = scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, _, _, item)| {
+                let mut obj = Map::new();
+                obj.insert("task_id".into(), json!(item.task_id));
+                obj.insert("module_name".into(), json!(item.module_name));
+                obj.insert("task_status".into(), json!(item.task_status));
+                obj.insert("tags".into(), json!(item.tags));
+                obj.insert("node_id".into(), json!(item.node_id));
+                obj.insert("is_root".into(), json!(item.is_root));
+                obj.insert("statement".into(), json!(item.statement));
+                obj.insert("imports".into(), json!(item.imports));
+                obj.insert("contributor".into(), json!(item.contributor));
+                if include_proof {
+                    let snippet = truncate_utf8_bytes(&item.verified_body, PROOF_SNIPPET_MAX_BYTES);
+                    obj.insert("proof_snippet".into(), json!(snippet));
+                }
+                Value::Object(obj)
+            })
+            .collect();
+
+        Ok(json!({
+            "query": query,
+            "policy": VERIFIED_LEMMAS_POLICY,
+            "total_matches": total_matches,
+            "returned": results.len(),
+            "results": results,
+        }))
     }
 
     /// Toolkit catalog search shared by the `search_toolkit_catalog` MCP tool
@@ -2945,6 +3073,17 @@ impl<R: NodeWriteRepository> McpService<R> {
     }
 }
 
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}
+
 enum NativeToolError {
     RequiresUpstream,
     Rpc(i64, String),
@@ -3032,7 +3171,8 @@ mod handoff_tests {
     fn structured_note_does_not_count_as_proof_code() {
         let mut lease =
             json!({"draft_checkpoint":json!({"partial_code":" ","note":"next"}).to_string()});
-        annotate_checkpoint_status(&mut lease);
-        assert_eq!(lease["checkpoint_status"], "empty");
+        annotate_empty_checkpoint(&mut lease);
+        assert!(lease["checkpoint_note"].as_str().is_some());
+        assert!(lease.get("checkpoint_status").is_none());
     }
 }

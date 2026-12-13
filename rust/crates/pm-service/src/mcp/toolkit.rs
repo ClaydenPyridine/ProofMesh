@@ -191,6 +191,7 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
         return Err(format!("invalid {kind} fields"));
     }
 
+    // Keep validated scalar flags (notably unrefereed) for ranking and compact replies.
     let mut entry = obj.clone();
     let id = obj["id"]
         .as_str()

@@ -193,6 +193,7 @@ async fn run_server() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     mod gateway_pg;
+    mod oauth_pg;
     mod settings_pg;
     mod toolkit_pg;
     mod worker_http;
@@ -251,6 +252,7 @@ mod tests {
             open_registration: false,
             github_enforced: false,
             github_client_id: None,
+            github_origin: None,
             github_client_secret: None,
             public_dashboard: true,
             host_token: None,

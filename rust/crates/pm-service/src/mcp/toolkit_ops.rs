@@ -66,9 +66,7 @@ pub fn committed_files(
         .args(["cat-file", "-t", revision])
         .output()
         .map_err(|e| format!("failed to run git cat-file -t: {e}"))?;
-    if !obj_type.status.success()
-        || String::from_utf8_lossy(&obj_type.stdout).trim() != "commit"
-    {
+    if !obj_type.status.success() || String::from_utf8_lossy(&obj_type.stdout).trim() != "commit" {
         return Err("expected a commit object".into());
     }
 
@@ -450,19 +448,20 @@ pub fn build_snapshot(
                     })
                     .collect::<Result<Vec<_>, _>>()?
             } else {
-                let source = if row.get("kind").and_then(Value::as_str)
-                    == Some("external-route-ledger")
-                {
-                    let id = row
-                        .get("source")
-                        .and_then(Value::as_object)
-                        .and_then(|s| s.get("id"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| format!("{path}: missing external-route-ledger source.id"))?;
-                    Some(id)
-                } else {
-                    None
-                };
+                let source =
+                    if row.get("kind").and_then(Value::as_str) == Some("external-route-ledger") {
+                        let id = row
+                            .get("source")
+                            .and_then(Value::as_object)
+                            .and_then(|s| s.get("id"))
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                format!("{path}: missing external-route-ledger source.id")
+                            })?;
+                        Some(id)
+                    } else {
+                        None
+                    };
                 raw_entries
                     .iter()
                     .map(|r| {
@@ -520,7 +519,8 @@ pub fn build_snapshot(
     });
 
     // Validate immediately with the exact production Host loader.
-    let serialized = serde_json::to_string(&payload).map_err(|e| format!("serialize error: {e}"))?;
+    let serialized =
+        serde_json::to_string(&payload).map_err(|e| format!("serialize error: {e}"))?;
     ToolkitCatalog::from_json_str(&serialized)?;
     Ok(payload)
 }

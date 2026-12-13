@@ -3108,7 +3108,9 @@ fn literature_flag_alone_survives_validation_and_compaction() {
         let catalog = ToolkitCatalog::from_json_str(&payload.to_string()).unwrap();
         let index = Default::default();
         let result = catalog
-            .search("preprint", None, None, &index, None, None, None, false, 1, 0)
+            .search(
+                "preprint", None, None, &index, None, None, None, false, 1, 0,
+            )
             .unwrap();
         let hit = &result["entries"][0];
         assert_eq!(hit["unrefereed"], true);

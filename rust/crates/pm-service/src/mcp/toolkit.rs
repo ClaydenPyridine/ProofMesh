@@ -994,7 +994,10 @@ mod research_tests {
         assert_eq!(result["entries"][0]["reuse_mode"], "research_reference");
         assert_eq!(result["entries"][0]["status"], "numerical");
         assert_eq!(result["entries"][0]["probe_type"], "reflection_mobius");
-        assert_eq!(result["entries"][0]["rough_control_verdict"], "negative_finding");
+        assert_eq!(
+            result["entries"][0]["rough_control_verdict"],
+            "negative_finding"
+        );
         assert_eq!(result["entries"][0]["config_sha256"], "c".repeat(64));
         assert_eq!(
             result["entries"][0]["deduction"],

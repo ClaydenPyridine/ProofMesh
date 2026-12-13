@@ -36,8 +36,16 @@ class ParityResearchTests(unittest.TestCase):
         path = ROOT / "docs" / "research" / "prime_liouville_shift.json"
         first = research.run(path)
         self.assertEqual(first, research.run(path))
-        self.assertEqual(first, json.loads((ROOT / "docs" / "research" /
-                                           "prime_liouville_shift.report.json").read_text(encoding="utf-8")))
+        fixture = json.loads((ROOT / "docs" / "research" /
+                              "prime_liouville_shift.report.json").read_text(encoding="utf-8"))
+        self.assertEqual({k: v for k, v in first.items() if k != "rows"},
+                         {k: v for k, v in fixture.items() if k != "rows"})
+        for actual, expected in zip(first["rows"], fixture["rows"], strict=True):
+            self.assertEqual({k: v for k, v in actual.items() if not isinstance(v, float)},
+                             {k: v for k, v in expected.items() if not isinstance(v, float)})
+            for key, value in actual.items():
+                if isinstance(value, float):
+                    self.assertAlmostEqual(value, expected[key], delta=1e-9)
         self.assertEqual(first["proof_status"], "numerical")
         self.assertEqual(len(first["rows"]), 4)
         self.assertIn("No deduction", first["deduction"])

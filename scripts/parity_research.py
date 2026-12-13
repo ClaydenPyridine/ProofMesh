@@ -18,7 +18,8 @@ MAX_N = 10_000_000
 
 
 def load_candidate(path):
-    raw = Path(path).read_bytes()
+    # Git's Windows checkout may use CRLF even when the committed JSON uses LF.
+    raw = Path(path).read_bytes().replace(b"\r\n", b"\n")
     spec = json.loads(raw)
     required = {"schema_version", "id", "statement", "target_task", "target_node",
                 "node_version", "mode", "even_n", "deduction", "required_saving",

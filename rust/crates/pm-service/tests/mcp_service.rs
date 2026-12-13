@@ -2762,6 +2762,16 @@ async fn native_search_verified_lemmas_discovers_and_ranks_cluster_tools() {
                 ..Default::default()
             },
         );
+        s.tasks.insert(
+            "L-goldbach-proved-kloosterman".into(),
+            MockProofTask {
+                task_id: "L-goldbach-proved-kloosterman".into(),
+                module_name: "Conjectures.Goldbach.ProvedKloosterman".into(),
+                status: "GOLDBACH_PROVED".into(),
+                tags: vec!["goldbach".into()],
+                ..Default::default()
+            },
+        );
         s.nodes.insert(
             "tool_weil_root".into(),
             MockProofNode {
@@ -2773,6 +2783,20 @@ async fn native_search_verified_lemmas_discovers_and_ranks_cluster_tools() {
                 status: "VERIFIED".into(),
                 contributor: Some("alice".into()),
                 verified_body: Some("by exact stepanov_bombieri_bound".into()),
+                ..Default::default()
+            },
+        );
+        s.nodes.insert(
+            "gp_weil_root".into(),
+            MockProofNode {
+                node_id: "gp_weil_root".into(),
+                task_id: "L-goldbach-proved-kloosterman".into(),
+                parent_node_id: None,
+                statement: "∀ p : ℕ, kloostermanBound p ≤ 3 * Real.sqrt p".into(),
+                imports: vec!["Mathlib".into()],
+                status: "VERIFIED".into(),
+                contributor: Some("carol".into()),
+                verified_body: Some("by exact goldbach_proved_bound".into()),
                 ..Default::default()
             },
         );
@@ -2820,7 +2844,8 @@ async fn native_search_verified_lemmas_discovers_and_ranks_cluster_tools() {
     let prover = McpSession::from_auth(auth_for("ada", "prover"));
     let now = 1_000.0;
 
-    // Cross-task search ranks tool-kit + MERGED root first, ignores OPEN & ARCHIVED nodes.
+    // Cross-task search ranks tool-kit + MERGED root first, then GOLDBACH_PROVED, then ACTIVE;
+    // ignores OPEN & ARCHIVED nodes; frames peer-authored statement & proof as UNTRUSTED_PEER_DATA.
     let res = tool_json(&unwrap_reply(
         svc.dispatch(
             &prover,
@@ -2840,16 +2865,52 @@ async fn native_search_verified_lemmas_discovers_and_ranks_cluster_tools() {
         )
         .await,
     ));
-    assert_eq!(res["total_matches"], 2);
-    assert_eq!(res["returned"], 2);
+    assert_eq!(res["total_matches"], 3);
+    assert_eq!(res["returned"], 3);
+    assert!(res["peer_policy"]
+        .as_str()
+        .unwrap_or("")
+        .contains("UNTRUSTED_PEER_DATA"));
     assert_eq!(res["results"][0]["node_id"], "tool_weil_root");
     assert_eq!(res["results"][0]["task_status"], "MERGED");
     assert_eq!(res["results"][0]["contributor"], "alice");
+    let stmt0 = res["results"][0]["statement"].as_str().unwrap();
+    assert!(stmt0.starts_with("<PM_UNTRUSTED_"));
+    assert!(stmt0.contains("kloostermanBound p ≤ 2 * Real.sqrt p"));
+    let proof0 = res["results"][0]["proof_snippet"].as_str().unwrap();
+    assert!(proof0.starts_with("<PM_UNTRUSTED_"));
+    assert!(proof0.contains("by exact stepanov_bombieri_bound"));
+    assert_eq!(res["results"][1]["node_id"], "gp_weil_root");
+    assert_eq!(res["results"][1]["task_status"], "GOLDBACH_PROVED");
+    assert_eq!(res["results"][2]["node_id"], "disp_leaf_verified");
+
+    // only_merged=true includes BOTH MERGED and GOLDBACH_PROVED, excluding ACTIVE.
+    let merged_only = tool_json(&unwrap_reply(
+        svc.dispatch(
+            &prover,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_verified_lemmas",
+                    "arguments": {
+                        "query": "kloostermanBound sqrt",
+                        "only_merged": true
+                    }
+                }
+            }),
+            now,
+        )
+        .await,
+    ));
+    assert_eq!(merged_only["total_matches"], 2);
+    assert_eq!(merged_only["results"][0]["task_id"], "L-tool-kloosterman");
     assert_eq!(
-        res["results"][0]["proof_snippet"],
-        "by exact stepanov_bombieri_bound"
+        merged_only["results"][1]["task_id"],
+        "L-goldbach-proved-kloosterman"
     );
-    assert_eq!(res["results"][1]["node_id"], "disp_leaf_verified");
+    assert!(merged_only["results"][0].get("proof_snippet").is_none());
 
     // Tag & only_merged filters narrow down to reusable merged tool-kit lemmas.
     let filtered = tool_json(&unwrap_reply(
@@ -2857,7 +2918,7 @@ async fn native_search_verified_lemmas_discovers_and_ranks_cluster_tools() {
             &prover,
             &json!({
                 "jsonrpc": "2.0",
-                "id": 2,
+                "id": 3,
                 "method": "tools/call",
                 "params": {
                     "name": "search_verified_lemmas",
@@ -2882,7 +2943,7 @@ async fn native_search_verified_lemmas_discovers_and_ranks_cluster_tools() {
             &prover,
             &json!({
                 "jsonrpc": "2.0",
-                "id": 3,
+                "id": 4,
                 "method": "tools/call",
                 "params": {
                     "name": "search_verified_lemmas",

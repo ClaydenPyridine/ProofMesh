@@ -62,11 +62,14 @@ async fn postgres_search_verified_lemmas_contract() {
            ('L-archived','Arch.Mod','True','["Mathlib"]','lean','ARCHIVED','["tool-kit"]')"#,
         r#"INSERT INTO nodes(node_id,task_id,parent_node_id,status,statement,imports,depends_on,contributor,verified_body)
            VALUES
-           ('n_active','L-active-early','root_a','VERIFIED','lemma alpha_100%_bound : x % 2 = 0','["Mathlib"]','[]','bob','by omega'),
-           ('n_active_false_like','L-active-early','root_a','VERIFIED','lemma alphaX1000Xbound : True','["Mathlib"]','[]','bob','by trivial'),
+           ('root_a','L-active-early',NULL,'DECOMPOSED','root_active','["Mathlib"]','[]',NULL,NULL),
            ('n_gp','L-gp-proved',NULL,'VERIFIED','lemma alpha_100%_bound_gp : True','["Mathlib"]','[]','carol','by exact goldbach_step'),
            ('n_tk','L-z-toolkit',NULL,'VERIFIED','lemma alpha_100%_bound_tk : kloosterman_sum ≤ 2','["Mathlib"]','[]','alice','by exact weil_step'),
-           ('n_arch','L-archived',NULL,'VERIFIED','lemma alpha_100%_bound_arch : True','["Mathlib"]','[]','dan','by trivial'),
+           ('n_arch','L-archived',NULL,'VERIFIED','lemma alpha_100%_bound_arch : True','["Mathlib"]','[]','dan','by trivial')"#,
+        r#"INSERT INTO nodes(node_id,task_id,parent_node_id,status,statement,imports,depends_on,contributor,verified_body)
+           VALUES
+           ('n_active','L-active-early','root_a','VERIFIED','lemma alpha_100%_bound : x % 2 = 0','["Mathlib"]','[]','bob','by omega'),
+           ('n_active_false_like','L-active-early','root_a','VERIFIED','lemma alphaX1000Xbound : True','["Mathlib"]','[]','bob','by trivial'),
            ('n_open','L-z-toolkit','n_tk','OPEN','lemma alpha_100%_bound_open : True','["Mathlib"]','[]',NULL,NULL)"#,
     ] {
         sqlx::query(stmt).execute(pool.pool()).await.unwrap();

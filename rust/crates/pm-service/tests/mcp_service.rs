@@ -2811,7 +2811,10 @@ async fn native_search_toolkit_catalog_supports_literature_and_provenance_caveat
     ));
     let ai_entries = ai_lit["entries"].as_array().unwrap();
     assert_eq!(ai_entries.len(), 1);
-    assert_eq!(ai_entries[0]["id"], "openai-2026-arithmetic-tensor-geometry");
+    assert_eq!(
+        ai_entries[0]["id"],
+        "openai-2026-arithmetic-tensor-geometry"
+    );
     assert_eq!(ai_entries[0]["reuse_mode"], "literature_caveated");
 
     // Refereed classic literature reports literature_reference.

@@ -3,7 +3,7 @@
 //! `only_merged` (including `GOLDBACH_PROVED`) filtering, `include_proof`
 //! projection, and `tool-kit` / merged / root priority ordering.
 
-use pm_data::{NodeWriteRepository, PgPoolConfig, PgPoolHandle, PgRepositories};
+use pm_data::{McpReadRepository, PgPoolConfig, PgPoolHandle, PgRepositories};
 use pm_domain::SearchVerifiedLemmasQuery;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

@@ -2873,7 +2873,8 @@ impl<R: NodeWriteRepository> McpService<R> {
                 "query must be 1..={MAX_QUERY_BYTES} bytes"
             )));
         }
-        let tokens = tokenize_needle(query);
+        let query_lower = query.to_ascii_lowercase();
+        let tokens = tokenize_needle(&query_lower);
         if tokens.is_empty() {
             return Err(DomainError::BadRequest(
                 "query must contain at least one searchable token".into(),

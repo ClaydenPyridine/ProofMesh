@@ -1730,7 +1730,8 @@ impl McpReadRepository for MockNodeWriteRepo {
                 if task.status == "ARCHIVED" {
                     continue;
                 }
-                if query.only_merged && !matches!(task.status.as_str(), "MERGED" | "GOLDBACH_PROVED")
+                if query.only_merged
+                    && !matches!(task.status.as_str(), "MERGED" | "GOLDBACH_PROVED")
                 {
                     continue;
                 }
@@ -1749,7 +1750,10 @@ impl McpReadRepository for MockNodeWriteRepo {
                         task.module_name.to_ascii_lowercase(),
                         task.tags.join(" ").to_ascii_lowercase(),
                     );
-                    if !tokens_lower.iter().all(|tok| haystack.contains(tok.as_str())) {
+                    if !tokens_lower
+                        .iter()
+                        .all(|tok| haystack.contains(tok.as_str()))
+                    {
                         continue;
                     }
                 }

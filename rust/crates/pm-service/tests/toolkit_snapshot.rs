@@ -124,6 +124,8 @@ fn seed_toolkit_repo(root: &Path) -> String {
             "source": { "id": "ext-2026" },
             "entries": [{
                 "id": "EXT-null-tags",
+                "status": "OPEN",
+                "title": "External null-tags test",
                 "claim": "External claim with nullable tags and terms.",
                 "tags": null,
                 "terms": null

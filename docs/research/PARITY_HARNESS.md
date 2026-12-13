@@ -13,6 +13,68 @@ Python 3.11+ and the standard library are sufficient. From the repository root:
 python scripts/parity_research.py docs/research/prime_liouville_shift.json --out parity-report.json
 ```
 
+## v0.2 plugin gate and Researcher batch
+
+Three schema-2 configurations live beside this document:
+`reflection_mobius.v02.json`, `bilinear_type2.v02.json`, and
+`short_interval_entropy.v02.json`. The offline batch command is:
+
+```sh
+python scripts/parity_research.py --batch-dir docs/research --out-dir parity-out --timeout 120
+```
+
+It reads at most 32 candidate JSON files, each with even `N <= 10^7`, and
+writes one deterministic report per schema-2 probe plus `index.json`. Run it
+in a controlled offline workspace; the timeout is checked during probe loops,
+and the `N` bound limits sieve size. The command does not execute arbitrary
+candidate code or write to ProofMesh proof nodes. A Researcher can add JSON
+candidate configurations and use the index to discard `negative_finding`
+results. The Rust Host searches exported research catalog entries; it does
+not run Python or accept numerical results as Lean imports.
+
+Both controls use the same statistic and are normalized by their own sample
+mass. The global control is `1+lambda(k)`. For each `N`, rough controls use
+`z=floor(N^delta)` with default `delta=0.15,0.25`, and weight 2 only for
+composites with even prime-factor multiplicity and smallest prime factor
+greater than `z`. Prime support is logarithmically weighted except in the
+Type II plugin, which uses `Lambda(mn)`. The latter is extremely sparse when
+both factors exceed 1: only same-prime powers survive. This baseline is a
+diagnostic of that limitation, not evidence of a useful Type II estimate.
+
+`reflection_mobius` measures signed `lambda(N+shift-k)` correlation and
+reports means and across-sample variance by `N mod 6`. The name is an API
+label; the implemented sign is Liouville, not Möbius. `bilinear_type2` tests
+configurable `alpha(m) beta(n)` in a dyadic `m` interval and a corresponding
+`n` range. `short_interval_entropy` compares empirical mutual information
+of `lambda(k+1)` and `lambda(k+offset)` in three short windows. These are
+finite, support-conditioned diagnostics. The log-log slope in each report is
+a fit of `log(abs(prime-control difference))` against `log(log N)`; it is not
+an asymptotic theorem.
+
+The conservative `candidate_positive` triage requires all rough controls to
+have mass at least 100 and same-sign separations greater than
+`5/sqrt(rough mass)` on the last three scales, with fitted slope above -0.1.
+Every other result is `negative_finding`. This heuristic does not compute a
+rigorous variance, confidence interval, or multiple-testing correction, so
+even a positive result remains numerical and requires independent analysis.
+An intentionally trivial small-prime-factor statistic in the tests separates
+from the global control but fails the rough-control gate.
+
+The committed baseline reports at `N <= 10^6` are all negative findings:
+
+| Plugin | Prime statistic at `N=10^6` | Rough `delta=.25` | Verdict |
+| --- | ---: | ---: | --- |
+| `reflection_mobius` | -0.003215 | 0.003608 | `negative_finding` |
+| `bilinear_type2` | -0.386853 | -0.043838 | `negative_finding` |
+| `short_interval_entropy` | 0.001498 bits | 0.000413 bits | `negative_finding` |
+
+The corresponding reports and configuration hashes are in the checked-in
+`*.v02.report.json` files. Their `target_node` is
+`short2_simultaneous_peaks`. To index a report, export a pinned catalog as
+in the command below. Research entries expose `probe_type`,
+`rough_control_verdict`, and `config_sha256`; search results keep
+`reuse_mode=research_reference` and are excluded by `only_importable=true`.
+
 The report computes Liouville signs by a smallest-prime-factor sieve. For each
 listed even `N`, it compares the signed mean of `lambda(N-p)` weighted by
 `log(p)` over odd primes `3 <= p < N` with a control weighted by

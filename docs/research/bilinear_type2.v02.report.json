@@ -1,0 +1,145 @@
+{
+  "candidate_id": "goldbach-bilinear_type2-v02",
+  "candidate_sha256": "bcdc4427c9179e7b84e05a01aa02593b45ecb83d77e0e97913974082e0931c75",
+  "deduction": "No proven implication from this finite statistic to the frozen simultaneous-peak integral.",
+  "missing_inputs": [
+    "Uniform analytic estimate with constants",
+    "Lean-checked implication to the frozen node"
+  ],
+  "probe_type": "bilinear_type2",
+  "proof_status": "numerical",
+  "required_saving": "Unconditional minor-arc integral <= 1.9 N |D|^2 for all sufficiently large even N.",
+  "residue_mod_6_groups": {},
+  "rough_control_verdict": "negative_finding",
+  "roughness_exp": [
+    0.15,
+    0.25
+  ],
+  "rows": [
+    {
+      "N": 10000,
+      "detail": {
+        "m_range": [
+          25,
+          50
+        ],
+        "n_window": "N/(2m)<=n<=N/m",
+        "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
+      },
+      "global_nu_plus_mass": 3530,
+      "global_nu_plus_mean": 0.07988668555240794,
+      "prime_mass": 1.791759469228055,
+      "prime_mean": -0.3868528072345416,
+      "rough_controls": {
+        "0.15": {
+          "difference": -0.49092520542458684,
+          "mass": 442,
+          "mean": 0.10407239819004525,
+          "z": 3
+        },
+        "0.25": {
+          "difference": -0.3731541770975553,
+          "mass": 292,
+          "mean": -0.0136986301369863,
+          "z": 10
+        }
+      }
+    },
+    {
+      "N": 100000,
+      "detail": {
+        "m_range": [
+          56,
+          112
+        ],
+        "n_window": "N/(2m)<=n<=N/m",
+        "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
+      },
+      "global_nu_plus_mass": 34614,
+      "global_nu_plus_mean": 0.026232160397527012,
+      "prime_mass": 1.791759469228055,
+      "prime_mean": 0.3868528072345416,
+      "rough_controls": {
+        "0.15": {
+          "difference": 0.4747249931459432,
+          "mass": 2754,
+          "mean": -0.0878721859114016,
+          "z": 5
+        },
+        "0.25": {
+          "difference": 0.4695333990535146,
+          "mass": 2298,
+          "mean": -0.08268059181897303,
+          "z": 17
+        }
+      }
+    },
+    {
+      "N": 500000,
+      "detail": {
+        "m_range": [
+          98,
+          196
+        ],
+        "n_window": "N/(2m)<=n<=N/m",
+        "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
+      },
+      "global_nu_plus_mass": 174692,
+      "global_nu_plus_mean": 0.06225814576511804,
+      "prime_mass": 4.867534450455582,
+      "prime_mean": -0.05390085414658645,
+      "rough_controls": {
+        "0.15": {
+          "difference": -0.16657141944873072,
+          "mass": 10260,
+          "mean": 0.11267056530214425,
+          "z": 7
+        },
+        "0.25": {
+          "difference": -0.11640085414658645,
+          "mass": 8512,
+          "mean": 0.0625,
+          "z": 26
+        }
+      }
+    },
+    {
+      "N": 1000000,
+      "detail": {
+        "m_range": [
+          125,
+          250
+        ],
+        "n_window": "N/(2m)<=n<=N/m",
+        "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
+      },
+      "global_nu_plus_mass": 347150,
+      "global_nu_plus_mean": 0.032176292668875124,
+      "prime_mass": 1.791759469228055,
+      "prime_mean": -0.3868528072345416,
+      "rough_controls": {
+        "0.15": {
+          "difference": -0.3444517597977403,
+          "mass": 19858,
+          "mean": -0.04240104743680129,
+          "z": 7
+        },
+        "0.25": {
+          "difference": -0.34301471076486617,
+          "mass": 15466,
+          "mean": -0.04383809646967542,
+          "z": 31
+        }
+      }
+    }
+  ],
+  "schema_version": 2,
+  "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only",
+  "statement": "Finite bilinear_type2 diagnostic against prime, global 1+lambda, and rough even-Omega composite controls.",
+  "target_node": "short2_simultaneous_peaks",
+  "target_task": "L-goldbach-blue-linnik-short-two-power-variance",
+  "trend_loglog_slope": {
+    "0.15": -1.762736270656024,
+    "0.25": -1.4760387203277439
+  }
+}

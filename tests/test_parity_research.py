@@ -75,6 +75,52 @@ class ParityResearchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "even_n"):
                 research.run(path)
 
+    def test_rough_control_excludes_small_factors_and_primes(self):
+        spf, lam = research.arithmetic_tables(150)
+        self.assertEqual(research._rough_weight(49, spf, lam, 5), 2)
+        self.assertEqual(research._rough_weight(49, spf, lam, 7), 0)
+        self.assertEqual(research._rough_weight(25, spf, lam, 5), 0)
+        self.assertEqual(research._rough_weight(7, spf, lam, 5), 0)
+        self.assertEqual(research._rough_weight(105, spf, lam, 2), 0)
+
+    def test_sieve_obeys_experiment_deadline(self):
+        with self.assertRaises(TimeoutError):
+            research.arithmetic_tables(100000, deadline=0)
+
+    def test_three_probe_baselines_are_finite_negative_findings(self):
+        for name in research.PROBES:
+            with self.subTest(name=name):
+                config = ROOT / "docs" / "research" / f"{name}.v02.json"
+                report = research.run(config)
+                self.assertEqual(report["probe_type"], name)
+                self.assertEqual(report["rough_control_verdict"], "negative_finding")
+                self.assertIn("0.15", report["trend_loglog_slope"])
+                self.assertIn("0.25", report["trend_loglog_slope"])
+                self.assertEqual(report["proof_status"], "numerical")
+                self.assertEqual(report["target_node"], "short2_simultaneous_peaks")
+                for row in report["rows"]:
+                    self.assertGreater(row["prime_mass"], 0)
+                    self.assertGreater(row["rough_controls"]["0.25"]["mass"], 0)
+                catalog = research.catalog_payload(report, revision="a" * 40,
+                                                   lean_toolchain="leanprover/lean4:v4.36.0")
+                entry = catalog["entries"][0]
+                self.assertEqual(entry["probe_type"], name)
+                self.assertEqual(entry["rough_control_verdict"], "negative_finding")
+                self.assertEqual(entry["config_sha256"], report["candidate_sha256"])
+                self.assertNotIn("import", entry)
+
+    def test_small_factor_false_discriminator_is_blocked(self):
+        spec, sha = research.load_candidate(ROOT / "docs" / "research" /
+                                            "reflection_mobius.v02.json")
+        spec["statistic"] = "small_factor"
+        spec["small_prime_cutoff"] = 5
+        report = research.run_probe(spec, sha)
+        self.assertEqual(report["rough_control_verdict"], "negative_finding")
+        for row in report["rows"]:
+            self.assertLess(abs(row["prime_mean"] + 1), 0.01)
+            self.assertAlmostEqual(row["rough_controls"]["0.25"]["mean"], -1)
+            self.assertGreater(row["global_nu_plus_mean"] - row["prime_mean"], 0.1)
+
 
 if __name__ == "__main__":
     unittest.main()

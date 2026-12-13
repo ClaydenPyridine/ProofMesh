@@ -365,6 +365,32 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| "invalid research report_sha256".to_string())?;
         entry.insert("report_sha256".into(), json!(digest));
+        if let Some(value) = obj.get("probe_type") {
+            let probe = value
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "reflection_mobius" | "bilinear_type2" | "short_interval_entropy"
+                    )
+                })
+                .ok_or_else(|| "invalid research probe_type".to_string())?;
+            entry.insert("probe_type".into(), json!(probe));
+        }
+        if let Some(value) = obj.get("rough_control_verdict") {
+            let verdict = value
+                .as_str()
+                .filter(|s| matches!(*s, "negative_finding" | "candidate_positive"))
+                .ok_or_else(|| "invalid research rough_control_verdict".to_string())?;
+            entry.insert("rough_control_verdict".into(), json!(verdict));
+        }
+        if let Some(value) = obj.get("config_sha256") {
+            let hash = value
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| "invalid research config_sha256".to_string())?;
+            entry.insert("config_sha256".into(), json!(hash));
+        }
         entry.insert(
             "missing_inputs".into(),
             json!(validate_string_list(
@@ -511,6 +537,9 @@ fn rank_entry(entry: &Map<String, Value>, needle: &str, tokens: &[String]) -> Op
         "target_task",
         "target_node",
         "report_path",
+        "probe_type",
+        "rough_control_verdict",
+        "config_sha256",
     ] {
         if let Some(s) = entry.get(key).and_then(Value::as_str) {
             if !s.is_empty() {
@@ -941,7 +970,10 @@ mod research_tests {
                 "target_task": "BlueLinnik", "target_node": "short2_simultaneous_peaks",
                 "deduction": "No implication to the peak bound", "required_saving": "1.9 N D^2",
                 "missing_inputs": ["uniform analytic estimate"],
-                "report_sha256": "b".repeat(64)
+                "report_sha256": "b".repeat(64),
+                "probe_type": "reflection_mobius",
+                "rough_control_verdict": "negative_finding",
+                "config_sha256": "c".repeat(64)
             }]
         });
         let catalog = ToolkitCatalog::from_json_str(&raw.to_string()).unwrap();
@@ -961,6 +993,9 @@ mod research_tests {
             .unwrap();
         assert_eq!(result["entries"][0]["reuse_mode"], "research_reference");
         assert_eq!(result["entries"][0]["status"], "numerical");
+        assert_eq!(result["entries"][0]["probe_type"], "reflection_mobius");
+        assert_eq!(result["entries"][0]["rough_control_verdict"], "negative_finding");
+        assert_eq!(result["entries"][0]["config_sha256"], "c".repeat(64));
         assert_eq!(
             result["entries"][0]["deduction"],
             "No implication to the peak bound"
@@ -990,6 +1025,20 @@ mod research_tests {
             "deduction": "None", "required_saving": "Bound", "missing_inputs": [],
             "report_sha256": "a".repeat(64)
         });
+        assert!(validate_entry(&entry).is_err());
+    }
+
+    #[test]
+    fn malformed_research_probe_metadata_is_rejected() {
+        let mut entry = json!({
+            "kind": "research", "id": "bad", "title": "Bad", "summary": "Bad probe",
+            "status": "numerical", "target_task": "T", "target_node": "N",
+            "deduction": "None", "required_saving": "Bound", "missing_inputs": [],
+            "report_sha256": "a".repeat(64), "probe_type": "arbitrary"
+        });
+        assert!(validate_entry(&entry).is_err());
+        entry["probe_type"] = json!("reflection_mobius");
+        entry["rough_control_verdict"] = json!("proved");
         assert!(validate_entry(&entry).is_err());
     }
 }

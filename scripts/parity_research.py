@@ -10,11 +10,14 @@ from array import array
 import hashlib
 import json
 import math
+import time
 from pathlib import Path
 
 
 SCHEMA = 1
 MAX_N = 10_000_000
+PROBES = ("reflection_mobius", "bilinear_type2", "short_interval_entropy")
+DEFAULT_ROUGHNESS = (0.15, 0.25)
 
 
 def load_candidate(path):
@@ -26,7 +29,7 @@ def load_candidate(path):
                 "missing_inputs", "proof_status"}
     if not isinstance(spec, dict) or not required <= spec.keys():
         raise ValueError("candidate lacks route or statement fields")
-    if spec["schema_version"] != SCHEMA or spec["mode"] != "prime_liouville_shift":
+    if spec["schema_version"] not in (SCHEMA, 2) or spec["mode"] not in ("prime_liouville_shift", "probe"):
         raise ValueError("unsupported candidate schema or mode")
     if spec["proof_status"] != "numerical":
         raise ValueError("finite experiments must have numerical proof_status")
@@ -46,11 +49,13 @@ def load_candidate(path):
     return spec, hashlib.sha256(raw).hexdigest()
 
 
-def arithmetic_tables(limit):
+def arithmetic_tables(limit, *, deadline=None):
     """Smallest-prime-factor sieve and exact Liouville signs through limit."""
     spf = array("I", [0]) * (limit + 1)
     primes = []
     for n in range(2, limit + 1):
+        if deadline is not None and n % 16384 == 0 and time.monotonic() > deadline:
+            raise TimeoutError("research time limit exceeded during sieve")
         if spf[n] == 0:
             spf[n] = n
             primes.append(n)
@@ -62,6 +67,8 @@ def arithmetic_tables(limit):
     lam = array("b", [0]) * (limit + 1)
     lam[1] = 1
     for n in range(2, limit + 1):
+        if deadline is not None and n % 16384 == 0 and time.monotonic() > deadline:
+            raise TimeoutError("research time limit exceeded during Liouville table")
         lam[n] = -lam[n // spf[n]]
     return spf, lam
 
@@ -95,8 +102,10 @@ def row(n, spf, lam):
             "normalization": "both signed sums divided by their own total weight on odd 3<=p<N"}
 
 
-def run(path):
+def run(path, *, deadline=None):
     spec, sha = load_candidate(path)
+    if "probe_type" in spec:
+        return run_probe(spec, sha, deadline=deadline)
     spf, lam = arithmetic_tables(max(spec["even_n"]))
     rows = [row(n, spf, lam) for n in spec["even_n"]]
     return {"schema_version": SCHEMA, "candidate_id": spec["id"],
@@ -108,6 +117,178 @@ def run(path):
             "method": "exact integer Liouville sieve; log-weighted primes; matched-mass 1+lambda control",
             "quantifiers_tested": "only listed finite even N; no uniform or asymptotic inference",
             "rows": rows}
+
+
+def _rough_weight(k, spf, lam, threshold):
+    # k=1 is excluded. Every surviving composite has even Omega and P^-(k)>z.
+    return 2 if k > 1 and spf[k] != k and spf[k] > threshold and lam[k] == 1 else 0
+
+
+def _weights(k, spf, lam, threshold):
+    return (math.log(k) if k > 1 and spf[k] == k else 0.0,
+            1 + lam[k] if k > 1 else 0, _rough_weight(k, spf, lam, threshold))
+
+
+def _weighted_mean(data):
+    mass = sum(w for w, _ in data)
+    return sum(w * x for w, x in data) / mass if mass else None, mass
+
+
+def _reflection(n, spf, lam, threshold, spec, deadline):
+    columns = [[], [], []]
+    shift = spec.get("shift", 0)
+    for k in range(3, n, 2):
+        if k % 16384 == 3 and time.monotonic() > deadline:
+            raise TimeoutError("research time limit exceeded")
+        reflected = n + shift - k
+        if reflected < 1 or reflected > len(lam) - 1:
+            continue
+        sign = (1 if spf[k] <= spec.get("small_prime_cutoff", 3) else -1) if spec.get("statistic") == "small_factor" else lam[reflected]
+        for column, weight in zip(columns, _weights(k, spf, lam, threshold)):
+            if weight:
+                column.append((weight, sign))
+    values = [_weighted_mean(column) for column in columns]
+    return values, {"residue_mod_6": n % 6, "shift": shift,
+                    "prime_variance": 1 - values[0][0] ** 2 if values[0][0] is not None else None}
+
+
+def _von_mangoldt(k, spf):
+    p = spf[k]
+    while k > 1 and k % p == 0:
+        k //= p
+    return math.log(p) if k == 1 else 0.0
+
+
+def _bilinear(n, spf, lam, threshold, spec, deadline):
+    lo = max(2, int(n ** spec.get("m_exp", 0.35)))
+    hi = min(n // 2, 2 * lo)
+    columns = [[], [], []]
+    for m in range(lo, hi):
+        if m % 256 == 0 and time.monotonic() > deadline:
+            raise TimeoutError("research time limit exceeded")
+        for k in range(max(2, n // (2 * m)), min(n // m, n) + 1):
+            product = m * k
+            if product > n:
+                continue
+            alpha = (lam[m] if spec.get("alpha", "mod3") == "liouville" else
+                     (1 if m % 3 == 1 else -1 if m % 3 == 2 else 0) if spec.get("alpha", "mod3") == "mod3" else 1)
+            beta = lam[k] if spec.get("beta", "liouville") == "liouville" else 1
+            sign = alpha * beta
+            for column, weight in zip(columns, (_von_mangoldt(product, spf),
+                                                 1 + lam[product],
+                                                 _rough_weight(product, spf, lam, threshold))):
+                if weight:
+                    column.append((weight, sign))
+    values = [_weighted_mean(column) for column in columns]
+    return values, {"m_range": [lo, hi], "n_window": "N/(2m)<=n<=N/m",
+                    "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"}
+
+
+def _entropy(n, spf, lam, threshold, spec, deadline):
+    h = spec.get("window", max(16, int(math.log(n) ** 2)))
+    offset = spec.get("offset", 2)
+    starts = [n // 4, n // 2, max(3, n - h - offset - 1)]
+    columns = [[0.0] * 4 for _ in range(3)]
+    for start in starts:
+        for k in range(max(3, start), min(n - offset, start + h)):
+            if k % 16384 == 0 and time.monotonic() > deadline:
+                raise TimeoutError("research time limit exceeded")
+            pattern = (lam[k + 1] == 1) * 2 + (lam[k + offset] == 1)
+            for counts, weight in zip(columns, _weights(k, spf, lam, threshold)):
+                counts[pattern] += weight
+    def information(counts):
+        total = sum(counts)
+        if not total:
+            return None, 0.0
+        probabilities = [c / total for c in counts]
+        px = [probabilities[0] + probabilities[1], probabilities[2] + probabilities[3]]
+        py = [probabilities[0] + probabilities[2], probabilities[1] + probabilities[3]]
+        return sum(p * math.log2(p / (px[i // 2] * py[i % 2])) for i, p in enumerate(probabilities) if p), total
+    values = [information(counts) for counts in columns]
+    return values, {"window": h, "offset": offset, "window_starts": starts,
+                    "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)"}
+
+
+def _trend(rows, delta):
+    points = [(math.log(math.log(row["N"])),
+               math.log(abs(row["rough_controls"][str(delta)]["difference"])))
+              for row in rows if row["rough_controls"][str(delta)]["difference"] not in (None, 0)]
+    if len(points) < 2:
+        return None
+    xbar = sum(x for x, _ in points) / len(points)
+    ybar = sum(y for _, y in points) / len(points)
+    denominator = sum((x - xbar) ** 2 for x, _ in points)
+    return sum((x - xbar) * (y - ybar) for x, y in points) / denominator if denominator else None
+
+
+def run_probe(spec, sha, *, deadline=None):
+    if spec.get("schema_version") != 2 or spec.get("mode") != "probe":
+        raise ValueError("probe requires schema 2 and probe mode")
+    probe = spec["probe_type"]
+    if probe not in PROBES:
+        raise ValueError("unknown probe_type")
+    if spec["proof_status"] != "numerical":
+        raise ValueError("finite experiments must have numerical proof_status")
+    values = spec["even_n"]
+    if not isinstance(values, list) or len(values) < 4 or values != sorted(set(values)) or any(type(n) is not int or n < 100 or n > MAX_N or n % 2 for n in values):
+        raise ValueError("probe requires four sorted distinct even N within bounds")
+    deltas = spec.get("roughness_exp", list(DEFAULT_ROUGHNESS))
+    if not isinstance(deltas, list) or not deltas or any(type(d) not in (float, int) or d <= 0 or d >= 0.5 for d in deltas):
+        raise ValueError("roughness_exp must contain exponents in (0,0.5)")
+    if probe == "bilinear_type2" and (spec.get("alpha", "mod3") not in ("liouville", "one", "mod3") or spec.get("beta", "liouville") not in ("liouville", "one") or not 0.25 <= spec.get("m_exp", 0.35) <= 0.5):
+        raise ValueError("unsupported bilinear weights or range")
+    if probe == "short_interval_entropy" and (type(spec.get("offset", 2)) is not int or not 1 <= spec.get("offset", 2) <= 64 or type(spec.get("window", 64)) is not int or not 16 <= spec.get("window", 64) <= 100000):
+        raise ValueError("invalid entropy window or offset")
+    if probe == "reflection_mobius" and (type(spec.get("shift", 0)) is not int or not -64 <= spec.get("shift", 0) <= 64 or spec.get("statistic", "liouville") not in ("liouville", "small_factor") or type(spec.get("small_prime_cutoff", 3)) is not int or not 2 <= spec.get("small_prime_cutoff", 3) <= 100):
+        raise ValueError("invalid reflection shift or statistic")
+    if deadline is None:
+        deadline = time.monotonic() + 120
+    spf, lam = arithmetic_tables(max(values) + max(0, spec.get("shift", 0)), deadline=deadline)
+    engine = {"reflection_mobius": _reflection, "bilinear_type2": _bilinear,
+              "short_interval_entropy": _entropy}[probe]
+    rows = []
+    for n in values:
+        global_values, detail = engine(n, spf, lam, 0, spec, deadline)
+        rough = {}
+        for delta in deltas:
+            threshold = int(n ** delta)
+            values_at_z, _ = engine(n, spf, lam, threshold, spec, deadline)
+            prime, mass = global_values[0]
+            control, rough_mass = values_at_z[2]
+            rough[str(delta)] = {"z": threshold, "mean": control, "mass": rough_mass,
+                                 "difference": prime - control if prime is not None and control is not None else None}
+        prime, prime_mass = global_values[0]
+        global_mean, global_mass = global_values[1]
+        rows.append({"N": n, "prime_mean": prime, "prime_mass": prime_mass,
+                     "global_nu_plus_mean": global_mean, "global_nu_plus_mass": global_mass,
+                     "rough_controls": rough, "detail": detail})
+    trends = {str(delta): _trend(rows, delta) for delta in deltas}
+    groups = {}
+    if probe == "reflection_mobius":
+        for residue in (0, 2, 4):
+            samples = [r["prime_mean"] for r in rows if r["N"] % 6 == residue and r["prime_mean"] is not None]
+            if samples:
+                mean = sum(samples) / len(samples)
+                groups[str(residue)] = {"count": len(samples), "mean": mean,
+                                        "variance": sum((x - mean) ** 2 for x in samples) / len(samples)}
+    # A deliberately conservative finite-data triage, never a proof claim.
+    positive = all(trends[str(delta)] is not None and trends[str(delta)] > -0.1 and
+                   all(row["rough_controls"][str(delta)]["mass"] >= 100 and
+                       row["rough_controls"][str(delta)]["difference"] is not None and
+                       abs(row["rough_controls"][str(delta)]["difference"]) >
+                       5 / math.sqrt(row["rough_controls"][str(delta)]["mass"])
+                       for row in rows[-3:]) and
+                   len({row["rough_controls"][str(delta)]["difference"] > 0 for row in rows[-3:]}) == 1
+                   for delta in deltas)
+    return {"schema_version": 2, "candidate_id": spec["id"], "candidate_sha256": sha,
+            "probe_type": probe, "rough_control_verdict": "candidate_positive" if positive else "negative_finding",
+            "proof_status": "numerical", "target_task": spec["target_task"],
+            "target_node": spec["target_node"], "statement": spec["statement"],
+            "deduction": spec["deduction"], "required_saving": spec["required_saving"],
+            "missing_inputs": spec["missing_inputs"], "roughness_exp": deltas,
+            "trend_loglog_slope": trends, "rows": rows,
+            "residue_mod_6_groups": groups,
+            "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only"}
 
 
 def catalog_payload(report, *, revision, lean_toolchain, mathlib_rev=None, report_path=None):
@@ -130,6 +311,10 @@ def catalog_payload(report, *, revision, lean_toolchain, mathlib_rev=None, repor
                       "deduction": report["deduction"], "required_saving": report["required_saving"],
                       "missing_inputs": report["missing_inputs"], "report_sha256": digest,
                       "tags": ["goldbach", "parity", "blue-linnik", "signed-correlation"]}
+    if "probe_type" in report:
+        research_entry.update(probe_type=report["probe_type"],
+                              rough_control_verdict=report["rough_control_verdict"],
+                              config_sha256=report["candidate_sha256"])
     if report_path is not None:
         path = Path(report_path)
         if path.is_absolute() or ".." in path.parts:
@@ -151,14 +336,46 @@ def catalog_payload(report, *, revision, lean_toolchain, mathlib_rev=None, repor
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("candidate", type=Path)
+    parser.add_argument("candidate", type=Path, nargs="?")
+    parser.add_argument("--batch-dir", type=Path, help="run up to 32 JSON candidates from this directory")
+    parser.add_argument("--out-dir", type=Path, help="write batch reports and compact index")
+    parser.add_argument("--timeout", type=int, default=120, help="seconds per candidate, 1..600")
     parser.add_argument("--out", type=Path, help="write deterministic JSON report")
     parser.add_argument("--catalog-out", type=Path, help="write Host toolkit catalog JSON")
     parser.add_argument("--revision", help="pinned ProofMesh Git revision for the catalog")
     parser.add_argument("--lean-toolchain", help="pinned Lean toolchain for the catalog")
     parser.add_argument("--mathlib-rev", help="pinned Mathlib Git revision, if known")
     args = parser.parse_args(argv)
-    report = run(args.candidate)
+    if not 1 <= args.timeout <= 600:
+        parser.error("timeout must be 1..600 seconds")
+    if args.batch_dir:
+        if args.candidate or not args.out_dir:
+            parser.error("batch mode requires --batch-dir and --out-dir only")
+        candidates = sorted(path for path in args.batch_dir.glob("*.json") if not path.name.endswith(".report.json"))
+        if not candidates or len(candidates) > 32:
+            parser.error("batch must contain 1..32 JSON candidates")
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        index = []
+        for path in candidates:
+            try:
+                spec, sha = load_candidate(path)
+                if "probe_type" not in spec:
+                    continue
+                report = run_probe(spec, sha, deadline=time.monotonic() + args.timeout)
+                verdict = report["rough_control_verdict"]
+                (args.out_dir / (path.stem + ".report.json")).write_text(
+                    json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+                index.append({"id": spec["id"], "probe_type": spec["probe_type"],
+                              "rough_control_verdict": verdict, "config_sha256": sha,
+                              "report": path.stem + ".report.json"})
+            except (ValueError, TimeoutError) as error:
+                index.append({"file": path.name, "error": str(error)})
+        (args.out_dir / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(index, ensure_ascii=False, indent=2))
+        return
+    if args.candidate is None:
+        parser.error("candidate JSON required")
+    report = run(args.candidate, deadline=time.monotonic() + args.timeout)
     rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

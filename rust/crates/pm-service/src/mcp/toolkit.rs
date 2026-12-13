@@ -194,6 +194,9 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
                 "report_sha256",
                 "report_path",
                 "tags",
+                "probe_type",
+                "rough_control_verdict",
+                "config_sha256",
             ],
         ),
         _ => (

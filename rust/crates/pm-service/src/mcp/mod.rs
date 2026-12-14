@@ -2998,10 +2998,7 @@ impl<R: NodeWriteRepository + McpProverRepository> McpService<R> {
 
         let total_matches = scored.len();
         let nonce = generate_untrusted_nonce();
-        let mut results: Vec<Value> = Vec::new();
-        let mut used_bytes: usize = 0;
-        let mut truncated_by_budget = false;
-
+        let mut entries: Vec<Value> = Vec::new();
         for (_, _, _, _, item) in scored.into_iter().take(limit) {
             let stmt_truncated = item.statement.len() > STATEMENT_SNIPPET_MAX_BYTES;
             let stmt_clipped = truncate_utf8_bytes(&item.statement, STATEMENT_SNIPPET_MAX_BYTES);
@@ -3028,28 +3025,42 @@ impl<R: NodeWriteRepository + McpProverRepository> McpService<R> {
                     json!(spotlight_untrusted(&snippet, &nonce)),
                 );
             }
-            let entry = Value::Object(obj);
-            let entry_bytes = entry.to_string().len();
-            if !results.is_empty() && used_bytes + entry_bytes > MAX_VERIFIED_LEMMA_RESPONSE_BYTES {
+            entries.push(Value::Object(obj));
+        }
+
+        let build_payload = |results: &[Value], truncated_by_budget: bool| -> Value {
+            let mut payload = json!({
+                "query": query,
+                "policy": VERIFIED_LEMMAS_POLICY,
+                "peer_policy": PEER_POLICY,
+                "total_matches": total_matches,
+                "returned": results.len(),
+                "results": results,
+            });
+            if truncated_by_budget {
+                payload["truncated_by_budget"] = json!(true);
+            }
+            payload
+        };
+
+        let mut results: Vec<Value> = Vec::new();
+        let mut truncated_by_budget = false;
+        let total_candidates = entries.len();
+        for (index, entry) in entries.into_iter().enumerate() {
+            let is_last_candidate = index + 1 == total_candidates;
+            results.push(entry);
+            // Every accepted response must fit when measured as the full serialized
+            // payload (including envelope fields). Before the final candidate, reserve
+            // room for the `truncated_by_budget` marker in case a later entry does not fit.
+            let serialized = build_payload(&results, !is_last_candidate).to_string();
+            let fits = serialized.len() <= MAX_VERIFIED_LEMMA_RESPONSE_BYTES;
+            if !fits {
+                results.pop();
                 truncated_by_budget = true;
                 break;
             }
-            used_bytes += entry_bytes;
-            results.push(entry);
         }
-
-        let mut payload = json!({
-            "query": query,
-            "policy": VERIFIED_LEMMAS_POLICY,
-            "peer_policy": PEER_POLICY,
-            "total_matches": total_matches,
-            "returned": results.len(),
-            "results": results,
-        });
-        if truncated_by_budget {
-            payload["truncated_by_budget"] = json!(true);
-        }
-        Ok(payload)
+        Ok(build_payload(&results, truncated_by_budget))
     }
 
     /// Toolkit catalog search shared by the `search_toolkit_catalog` MCP tool

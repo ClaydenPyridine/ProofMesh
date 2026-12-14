@@ -1713,7 +1713,7 @@ impl McpReadRepository for MockNodeWriteRepo {
                 .iter()
                 .map(|tok| tok.to_ascii_lowercase())
                 .collect();
-            let want_tag = query.tag.as_deref().map(str::to_ascii_lowercase);
+            let want_tag = query.tag.as_deref();
             let mut items = Vec::new();
             for node in state.nodes.values() {
                 if node.status != "VERIFIED" {
@@ -1735,9 +1735,12 @@ impl McpReadRepository for MockNodeWriteRepo {
                 {
                     continue;
                 }
-                if let Some(ref tag_needle) = want_tag {
-                    let tags_joined = task.tags.join(" ").to_ascii_lowercase();
-                    if !tags_joined.contains(tag_needle.as_str()) {
+                if let Some(tag_needle) = want_tag {
+                    if !task
+                        .tags
+                        .iter()
+                        .any(|tag| tag.eq_ignore_ascii_case(tag_needle))
+                    {
                         continue;
                     }
                 }

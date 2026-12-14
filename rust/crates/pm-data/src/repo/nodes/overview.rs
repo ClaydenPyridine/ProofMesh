@@ -56,7 +56,6 @@ pub(super) async fn search_verified_lemmas(
         .iter()
         .map(|tok| escape_like_pattern(tok))
         .collect();
-    let tag_pattern = query.tag.as_deref().map(escape_like_pattern);
     let rows = sqlx::query(
         "SELECT n.task_id, t.module_name, t.status AS task_status, t.tags,
                 n.node_id, (n.parent_node_id IS NULL) AS is_root,
@@ -68,7 +67,10 @@ pub(super) async fn search_verified_lemmas(
            AND t.status <> 'ARCHIVED'
            AND ($1::text IS NULL OR n.task_id = $1)
            AND ($2::boolean = FALSE OR t.status IN ('MERGED', 'GOLDBACH_PROVED'))
-           AND ($4::text IS NULL OR t.tags ILIKE $4 ESCAPE '\\')
+           AND ($4::text IS NULL OR EXISTS (
+               SELECT 1 FROM jsonb_array_elements_text(t.tags::jsonb) AS tag(value)
+               WHERE lower(tag.value) = lower($4)
+           ))
            AND NOT EXISTS (
                SELECT 1 FROM unnest($3::text[]) AS tok
                WHERE NOT (
@@ -80,7 +82,10 @@ pub(super) async fn search_verified_lemmas(
                )
            )
          ORDER BY
-           (t.tags ILIKE '%tool-kit%') DESC,
+           (EXISTS (
+               SELECT 1 FROM jsonb_array_elements_text(t.tags::jsonb) AS tag(value)
+               WHERE lower(tag.value) = 'tool-kit'
+           )) DESC,
            (t.status IN ('MERGED', 'GOLDBACH_PROVED')) DESC,
            (n.parent_node_id IS NULL) DESC,
            n.task_id ASC,
@@ -90,7 +95,7 @@ pub(super) async fn search_verified_lemmas(
     .bind(query.task_id.as_deref())
     .bind(query.only_merged)
     .bind(&token_patterns)
-    .bind(tag_pattern.as_deref())
+    .bind(query.tag.as_deref())
     .bind(query.include_proof)
     .fetch_all(&mut *tx)
     .await?;

@@ -23,7 +23,8 @@ Three schema-2 configurations live beside this document:
 python scripts/parity_research.py --batch-dir docs/research --out-dir parity-out --timeout 120
 ```
 
-It reads at most 32 candidate JSON files, each with even `N <= 10^7`, and
+It reads at most 32 candidate JSON files (at most 1 MB each), with at most
+32 even `N` values per probe and sieve limit `<= 10^7`, and
 writes one deterministic report per schema-2 probe plus `index.json`. Run it
 in a controlled offline workspace; the timeout is checked during probe loops,
 and the `N` bound limits sieve size. The command does not execute arbitrary
@@ -46,7 +47,9 @@ reports means and across-sample variance by `N mod 6`. The name is an API
 label; the implemented sign is Liouville, not Möbius. `bilinear_type2` tests
 configurable `alpha(m) beta(n)` in a dyadic `m` interval and a corresponding
 `n` range. `short_interval_entropy` compares empirical mutual information
-of `lambda(k+1)` and `lambda(k+offset)` in three short windows. These are
+of `lambda(k+1)` and `lambda(k+offset)` in three short windows. Overlapping
+windows contribute each integer only once; reports list the effective
+intervals. These are
 finite, support-conditioned diagnostics. The log-log slope in each report is
 a fit of `log(abs(prime-control difference))` against `log(log N)`; it is not
 an asymptotic theorem.

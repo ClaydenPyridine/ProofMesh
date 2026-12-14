@@ -19,6 +19,20 @@
     {
       "N": 10000,
       "detail": {
+        "effective_windows": [
+          [
+            2500,
+            6596
+          ],
+          [
+            6596,
+            9096
+          ],
+          [
+            9096,
+            9997
+          ]
+        ],
         "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)",
         "offset": 2,
         "window": 4096,
@@ -28,21 +42,21 @@
           5901
         ]
       },
-      "global_nu_plus_mass": 12194.0,
-      "global_nu_plus_mean": 0.00011508619593060022,
-      "prime_mass": 12185.59182463473,
-      "prime_mean": 0.0009651423064478051,
+      "global_nu_plus_mass": 7430.0,
+      "global_nu_plus_mean": 0.00019488003762619787,
+      "prime_mass": 7462.388626177011,
+      "prime_mean": 0.001540016052037841,
       "rough_controls": {
         "0.15": {
-          "difference": 0.0008534817528924052,
-          "mass": 3952.0,
-          "mean": 0.00011166055355539984,
+          "difference": 0.0014689864735788175,
+          "mass": 2390.0,
+          "mean": 7.102957845902353e-05,
           "z": 3
         },
         "0.25": {
-          "difference": 0.0009651404845471358,
-          "mass": 2524.0,
-          "mean": 1.8219006692601696e-09,
+          "difference": 0.0015292966124649636,
+          "mass": 1526.0,
+          "mean": 1.071943957287741e-05,
           "z": 10
         }
       }
@@ -50,6 +64,20 @@
     {
       "N": 100000,
       "detail": {
+        "effective_windows": [
+          [
+            25000,
+            29096
+          ],
+          [
+            50000,
+            54096
+          ],
+          [
+            95901,
+            99997
+          ]
+        ],
         "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)",
         "offset": 2,
         "window": 4096,
@@ -81,6 +109,20 @@
     {
       "N": 500000,
       "detail": {
+        "effective_windows": [
+          [
+            125000,
+            129096
+          ],
+          [
+            250000,
+            254096
+          ],
+          [
+            495901,
+            499997
+          ]
+        ],
         "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)",
         "offset": 2,
         "window": 4096,
@@ -112,6 +154,20 @@
     {
       "N": 1000000,
       "detail": {
+        "effective_windows": [
+          [
+            250000,
+            254096
+          ],
+          [
+            500000,
+            504096
+          ],
+          [
+            995901,
+            999997
+          ]
+        ],
         "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)",
         "offset": 2,
         "window": 4096,
@@ -147,7 +203,7 @@
   "target_node": "short2_simultaneous_peaks",
   "target_task": "L-goldbach-blue-linnik-short-two-power-variance",
   "trend_loglog_slope": {
-    "0.15": 1.0173469792157586,
-    "0.25": 0.5322090220120338
+    "0.15": -0.3419727138408843,
+    "0.25": -0.6200491870625889
   }
 }

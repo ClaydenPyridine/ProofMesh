@@ -1,6 +1,8 @@
 """Mathematical checks for the offline parity research harness."""
 
 import importlib.util
+import contextlib
+import io
 import json
 import math
 import tempfile
@@ -16,6 +18,20 @@ SPEC.loader.exec_module(research)
 
 
 class ParityResearchTests(unittest.TestCase):
+    def assert_nested_report_equal(self, actual, expected):
+        if isinstance(actual, float) and isinstance(expected, (float, int)):
+            self.assertTrue(math.isclose(actual, expected, rel_tol=1e-12, abs_tol=1e-9))
+        elif isinstance(actual, dict):
+            self.assertEqual(actual.keys(), expected.keys())
+            for key in actual:
+                self.assert_nested_report_equal(actual[key], expected[key])
+        elif isinstance(actual, list):
+            self.assertEqual(len(actual), len(expected))
+            for left, right in zip(actual, expected, strict=True):
+                self.assert_nested_report_equal(left, right)
+        else:
+            self.assertEqual(actual, expected)
+
     def test_liouville_and_prime_tables_have_known_values(self):
         spf, lam = research.arithmetic_tables(30)
         self.assertEqual([lam[n] for n in (1, 2, 3, 4, 6, 8, 12, 30)],
@@ -86,12 +102,68 @@ class ParityResearchTests(unittest.TestCase):
     def test_sieve_obeys_experiment_deadline(self):
         with self.assertRaises(TimeoutError):
             research.arithmetic_tables(100000, deadline=0)
+        with self.assertRaises(TimeoutError):
+            research.run(ROOT / "docs" / "research" / "prime_liouville_shift.json",
+                         deadline=0)
+
+    def test_bilinear_checks_deadline_on_first_outer_iteration(self):
+        spf, lam = research.arithmetic_tables(10000)
+        spec = {"m_exp": 0.35, "alpha": "mod3", "beta": "liouville"}
+        with self.assertRaises(TimeoutError):
+            research._bilinear(10000, spf, lam, 0, spec, deadline=0)
+
+    def test_entropy_windows_do_not_double_count(self):
+        spf, lam = research.arithmetic_tables(10000)
+        _, detail = research._entropy(10000, spf, lam, 3,
+                                      {"window": 4096, "offset": 2},
+                                      deadline=float("inf"))
+        intervals = detail["effective_windows"]
+        self.assertTrue(all(left[1] <= right[0]
+                            for left, right in zip(intervals, intervals[1:])))
+        self.assertLessEqual(sum(end - begin for begin, end in intervals), 10000)
+
+    def test_invalid_probe_options_are_per_file_batch_errors(self):
+        original = json.loads((ROOT / "docs" / "research" /
+                               "reflection_mobius.v02.json").read_text(encoding="utf-8"))
+        original["even_n"] = [100, 102, 104, 106]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "valid.json").write_text(json.dumps(original), encoding="utf-8")
+            cases = {
+                "missing_probe.json": {"probe_type": None},
+                "wrong_mode.json": {"mode": "prime_liouville_shift"},
+                "bad_shift.json": {"shift": "bad"},
+                "bilinear_shift.json": {"probe_type": "bilinear_type2", "shift": 10**9},
+                "bad_exponent.json": {"probe_type": "bilinear_type2", "m_exp": "0.35"},
+                "infinite_exponent.json": {"probe_type": "bilinear_type2", "m_exp": float("inf")},
+                "duplicate_rough.json": {"roughness_exp": [0.25, 0.25]},
+                "nonfinite_rough.json": {"roughness_exp": [float("nan")]},
+                "too_many_rough.json": {"roughness_exp": [i / 100 for i in range(1, 11)]},
+            }
+            for filename, changes in cases.items():
+                candidate = original.copy()
+                candidate.update(changes)
+                if changes.get("probe_type", "present") is None:
+                    candidate.pop("probe_type")
+                (folder / filename).write_text(json.dumps(candidate), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                research.main(["--batch-dir", str(folder), "--out-dir", str(folder)])
+            index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(index), len(cases) + 1)
+            self.assertEqual(sum("error" in item for item in index), len(cases))
+            with contextlib.redirect_stdout(io.StringIO()):
+                research.main(["--batch-dir", str(folder), "--out-dir", str(folder)])
+            second = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(index, second)
 
     def test_three_probe_baselines_are_finite_negative_findings(self):
         for name in research.PROBES:
             with self.subTest(name=name):
                 config = ROOT / "docs" / "research" / f"{name}.v02.json"
                 report = research.run(config)
+                fixture = json.loads((ROOT / "docs" / "research" /
+                                      f"{name}.v02.report.json").read_text(encoding="utf-8"))
+                self.assert_nested_report_equal(report, fixture)
                 self.assertEqual(report["probe_type"], name)
                 self.assertEqual(report["rough_control_verdict"], "negative_finding")
                 self.assertIn("0.15", report["trend_loglog_slope"])

@@ -20,17 +20,29 @@ PROBES = ("reflection_mobius", "bilinear_type2", "short_interval_entropy")
 DEFAULT_ROUGHNESS = (0.15, 0.25)
 
 
+def _reject_json_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
 def load_candidate(path):
     # Git's Windows checkout may use CRLF even when the committed JSON uses LF.
+    if Path(path).stat().st_size > 1_000_000:
+        raise ValueError("candidate JSON exceeds 1 MB")
     raw = Path(path).read_bytes().replace(b"\r\n", b"\n")
-    spec = json.loads(raw)
+    spec = json.loads(raw, parse_constant=_reject_json_constant)
     required = {"schema_version", "id", "statement", "target_task", "target_node",
                 "node_version", "mode", "even_n", "deduction", "required_saving",
                 "missing_inputs", "proof_status"}
     if not isinstance(spec, dict) or not required <= spec.keys():
         raise ValueError("candidate lacks route or statement fields")
-    if spec["schema_version"] not in (SCHEMA, 2) or spec["mode"] not in ("prime_liouville_shift", "probe"):
+    legacy = type(spec["schema_version"]) is int and spec["schema_version"] == SCHEMA and spec["mode"] == "prime_liouville_shift"
+    probe = type(spec["schema_version"]) is int and spec["schema_version"] == 2 and spec["mode"] == "probe"
+    if not (legacy or probe):
         raise ValueError("unsupported candidate schema or mode")
+    if probe and "probe_type" not in spec:
+        raise ValueError("probe_type is required for schema 2")
+    if legacy and "probe_type" in spec:
+        raise ValueError("probe_type requires schema 2")
     if spec["proof_status"] != "numerical":
         raise ValueError("finite experiments must have numerical proof_status")
     for key in ("id", "statement", "target_task", "target_node", "deduction",
@@ -73,12 +85,14 @@ def arithmetic_tables(limit, *, deadline=None):
     return spf, lam
 
 
-def row(n, spf, lam):
+def row(n, spf, lam, *, deadline=None):
     # Restrict both samples to odd candidates 3 <= p < N. The parity control
     # is nu_+(p)=1+lambda(p), and its mass is matched to the prime mass.
     prime_mass = prime_signed = control_mass = control_signed = 0.0
     prime_count = control_count = 0
     for p in range(3, n, 2):
+        if deadline is not None and p % 16384 == 3 and time.monotonic() > deadline:
+            raise TimeoutError("research time limit exceeded")
         sign = lam[n - p]
         if spf[p] == p:
             weight = math.log(p)
@@ -104,10 +118,10 @@ def row(n, spf, lam):
 
 def run(path, *, deadline=None):
     spec, sha = load_candidate(path)
-    if "probe_type" in spec:
+    if spec["schema_version"] == 2:
         return run_probe(spec, sha, deadline=deadline)
-    spf, lam = arithmetic_tables(max(spec["even_n"]))
-    rows = [row(n, spf, lam) for n in spec["even_n"]]
+    spf, lam = arithmetic_tables(max(spec["even_n"]), deadline=deadline)
+    rows = [row(n, spf, lam, deadline=deadline) for n in spec["even_n"]]
     return {"schema_version": SCHEMA, "candidate_id": spec["id"],
             "candidate_sha256": sha, "statement": spec["statement"],
             "target_task": spec["target_task"], "target_node": spec["target_node"],
@@ -129,13 +143,14 @@ def _weights(k, spf, lam, threshold):
             1 + lam[k] if k > 1 else 0, _rough_weight(k, spf, lam, threshold))
 
 
-def _weighted_mean(data):
-    mass = sum(w for w, _ in data)
-    return sum(w * x for w, x in data) / mass if mass else None, mass
+def _weighted_values(masses, signed):
+    return [(total / mass if mass else None, mass)
+            for total, mass in zip(signed, masses)]
 
 
 def _reflection(n, spf, lam, threshold, spec, deadline):
-    columns = [[], [], []]
+    masses = [0.0, 0.0, 0.0]
+    signed = [0.0, 0.0, 0.0]
     shift = spec.get("shift", 0)
     for k in range(3, n, 2):
         if k % 16384 == 3 and time.monotonic() > deadline:
@@ -144,10 +159,10 @@ def _reflection(n, spf, lam, threshold, spec, deadline):
         if reflected < 1 or reflected > len(lam) - 1:
             continue
         sign = (1 if spf[k] <= spec.get("small_prime_cutoff", 3) else -1) if spec.get("statistic") == "small_factor" else lam[reflected]
-        for column, weight in zip(columns, _weights(k, spf, lam, threshold)):
-            if weight:
-                column.append((weight, sign))
-    values = [_weighted_mean(column) for column in columns]
+        for i, weight in enumerate(_weights(k, spf, lam, threshold)):
+            masses[i] += weight
+            signed[i] += weight * sign
+    values = _weighted_values(masses, signed)
     return values, {"residue_mod_6": n % 6, "shift": shift,
                     "prime_variance": 1 - values[0][0] ** 2 if values[0][0] is not None else None}
 
@@ -162,24 +177,26 @@ def _von_mangoldt(k, spf):
 def _bilinear(n, spf, lam, threshold, spec, deadline):
     lo = max(2, int(n ** spec.get("m_exp", 0.35)))
     hi = min(n // 2, 2 * lo)
-    columns = [[], [], []]
+    masses = [0.0, 0.0, 0.0]
+    signed = [0.0, 0.0, 0.0]
     for m in range(lo, hi):
-        if m % 256 == 0 and time.monotonic() > deadline:
+        if time.monotonic() > deadline:
             raise TimeoutError("research time limit exceeded")
+        alpha = (lam[m] if spec.get("alpha", "mod3") == "liouville" else
+                 (1 if m % 3 == 1 else -1 if m % 3 == 2 else 0)
+                 if spec.get("alpha", "mod3") == "mod3" else 1)
         for k in range(max(2, n // (2 * m)), min(n // m, n) + 1):
             product = m * k
             if product > n:
                 continue
-            alpha = (lam[m] if spec.get("alpha", "mod3") == "liouville" else
-                     (1 if m % 3 == 1 else -1 if m % 3 == 2 else 0) if spec.get("alpha", "mod3") == "mod3" else 1)
             beta = lam[k] if spec.get("beta", "liouville") == "liouville" else 1
             sign = alpha * beta
-            for column, weight in zip(columns, (_von_mangoldt(product, spf),
-                                                 1 + lam[product],
-                                                 _rough_weight(product, spf, lam, threshold))):
-                if weight:
-                    column.append((weight, sign))
-    values = [_weighted_mean(column) for column in columns]
+            for i, weight in enumerate((_von_mangoldt(product, spf),
+                                        1 + lam[product],
+                                        _rough_weight(product, spf, lam, threshold))):
+                masses[i] += weight
+                signed[i] += weight * sign
+    values = _weighted_values(masses, signed)
     return values, {"m_range": [lo, hi], "n_window": "N/(2m)<=n<=N/m",
                     "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"}
 
@@ -189,8 +206,16 @@ def _entropy(n, spf, lam, threshold, spec, deadline):
     offset = spec.get("offset", 2)
     starts = [n // 4, n // 2, max(3, n - h - offset - 1)]
     columns = [[0.0] * 4 for _ in range(3)]
+    effective_windows = []
+    last_end = 0
     for start in starts:
-        for k in range(max(3, start), min(n - offset, start + h)):
+        begin = max(3, start, last_end)
+        end = min(n - offset, start + h)
+        if begin >= end:
+            continue
+        effective_windows.append([begin, end])
+        last_end = end
+        for k in range(begin, end):
             if k % 16384 == 0 and time.monotonic() > deadline:
                 raise TimeoutError("research time limit exceeded")
             pattern = (lam[k + 1] == 1) * 2 + (lam[k + offset] == 1)
@@ -206,6 +231,7 @@ def _entropy(n, spf, lam, threshold, spec, deadline):
         return sum(p * math.log2(p / (px[i // 2] * py[i % 2])) for i, p in enumerate(probabilities) if p), total
     values = [information(counts) for counts in columns]
     return values, {"window": h, "offset": offset, "window_starts": starts,
+                    "effective_windows": effective_windows,
                     "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)"}
 
 
@@ -224,26 +250,52 @@ def _trend(rows, delta):
 def run_probe(spec, sha, *, deadline=None):
     if spec.get("schema_version") != 2 or spec.get("mode") != "probe":
         raise ValueError("probe requires schema 2 and probe mode")
-    probe = spec["probe_type"]
+    probe = spec.get("probe_type")
     if probe not in PROBES:
         raise ValueError("unknown probe_type")
     if spec["proof_status"] != "numerical":
         raise ValueError("finite experiments must have numerical proof_status")
     values = spec["even_n"]
-    if not isinstance(values, list) or len(values) < 4 or values != sorted(set(values)) or any(type(n) is not int or n < 100 or n > MAX_N or n % 2 for n in values):
+    if (not isinstance(values, list) or not 4 <= len(values) <= 32 or
+            any(type(n) is not int or n < 100 or n > MAX_N or n % 2 for n in values) or
+            values != sorted(set(values))):
         raise ValueError("probe requires four sorted distinct even N within bounds")
     deltas = spec.get("roughness_exp", list(DEFAULT_ROUGHNESS))
-    if not isinstance(deltas, list) or not deltas or any(type(d) not in (float, int) or d <= 0 or d >= 0.5 for d in deltas):
-        raise ValueError("roughness_exp must contain exponents in (0,0.5)")
-    if probe == "bilinear_type2" and (spec.get("alpha", "mod3") not in ("liouville", "one", "mod3") or spec.get("beta", "liouville") not in ("liouville", "one") or not 0.25 <= spec.get("m_exp", 0.35) <= 0.5):
-        raise ValueError("unsupported bilinear weights or range")
-    if probe == "short_interval_entropy" and (type(spec.get("offset", 2)) is not int or not 1 <= spec.get("offset", 2) <= 64 or type(spec.get("window", 64)) is not int or not 16 <= spec.get("window", 64) <= 100000):
-        raise ValueError("invalid entropy window or offset")
-    if probe == "reflection_mobius" and (type(spec.get("shift", 0)) is not int or not -64 <= spec.get("shift", 0) <= 64 or spec.get("statistic", "liouville") not in ("liouville", "small_factor") or type(spec.get("small_prime_cutoff", 3)) is not int or not 2 <= spec.get("small_prime_cutoff", 3) <= 100):
-        raise ValueError("invalid reflection shift or statistic")
+    if (not isinstance(deltas, list) or not 1 <= len(deltas) <= 8 or
+            any(type(d) is not float or not math.isfinite(d) or
+                not 0 < d < 0.5 for d in deltas) or
+            len({str(d) for d in deltas}) != len(deltas)):
+        raise ValueError("roughness_exp must contain 1..8 distinct finite exponents in (0,0.5)")
+    option_fields = {"reflection_mobius": {"shift", "statistic", "small_prime_cutoff"},
+                     "bilinear_type2": {"alpha", "beta", "m_exp"},
+                     "short_interval_entropy": {"window", "offset"}}
+    if any(key in spec for other, fields in option_fields.items()
+           if other != probe for key in fields):
+        raise ValueError("probe-specific option used for another probe_type")
+    if probe == "bilinear_type2":
+        exponent = spec.get("m_exp", 0.35)
+        if (spec.get("alpha", "mod3") not in ("liouville", "one", "mod3") or
+                spec.get("beta", "liouville") not in ("liouville", "one") or
+                type(exponent) is not float or not math.isfinite(exponent) or
+                not 0.25 <= exponent <= 0.5):
+            raise ValueError("unsupported bilinear weights or range")
+    elif probe == "short_interval_entropy":
+        offset, window = spec.get("offset", 2), spec.get("window", 64)
+        if (type(offset) is not int or not 2 <= offset <= 64 or
+                type(window) is not int or not 16 <= window <= 100000):
+            raise ValueError("invalid entropy window or offset")
+    else:
+        shift, cutoff = spec.get("shift", 0), spec.get("small_prime_cutoff", 3)
+        if (type(shift) is not int or not -64 <= shift <= 64 or
+                spec.get("statistic", "liouville") not in ("liouville", "small_factor") or
+                type(cutoff) is not int or not 2 <= cutoff <= 100):
+            raise ValueError("invalid reflection shift or statistic")
     if deadline is None:
         deadline = time.monotonic() + 120
-    spf, lam = arithmetic_tables(max(values) + max(0, spec.get("shift", 0)), deadline=deadline)
+    sieve_limit = max(values) + max(0, spec.get("shift", 0)) if probe == "reflection_mobius" else max(values)
+    if sieve_limit > MAX_N:
+        raise ValueError("shift would exceed the sieve N bound")
+    spf, lam = arithmetic_tables(sieve_limit, deadline=deadline)
     engine = {"reflection_mobius": _reflection, "bilinear_type2": _bilinear,
               "short_interval_entropy": _entropy}[probe]
     rows = []
@@ -349,9 +401,11 @@ def main(argv=None):
     if not 1 <= args.timeout <= 600:
         parser.error("timeout must be 1..600 seconds")
     if args.batch_dir:
-        if args.candidate or not args.out_dir:
+        if (args.candidate or not args.out_dir or args.out or args.catalog_out or
+                args.revision or args.lean_toolchain or args.mathlib_rev):
             parser.error("batch mode requires --batch-dir and --out-dir only")
-        candidates = sorted(path for path in args.batch_dir.glob("*.json") if not path.name.endswith(".report.json"))
+        candidates = sorted(path for path in args.batch_dir.glob("*.json")
+                            if not path.name.endswith(".report.json") and path.name != "index.json")
         if not candidates or len(candidates) > 32:
             parser.error("batch must contain 1..32 JSON candidates")
         args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -359,7 +413,7 @@ def main(argv=None):
         for path in candidates:
             try:
                 spec, sha = load_candidate(path)
-                if "probe_type" not in spec:
+                if spec["schema_version"] == 1:
                     continue
                 report = run_probe(spec, sha, deadline=time.monotonic() + args.timeout)
                 verdict = report["rough_control_verdict"]

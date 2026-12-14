@@ -346,6 +346,12 @@ fn validate_entry(raw: &Value) -> Result<Map<String, Value>, String> {
             }
         }
     } else if kind == "research" {
+        let probe_fields = ["probe_type", "rough_control_verdict", "config_sha256"];
+        if probe_fields.iter().any(|field| obj.contains_key(*field))
+            && !probe_fields.iter().all(|field| obj.contains_key(*field))
+        {
+            return Err("research probe metadata must be complete".into());
+        }
         for field in [
             "title",
             "target_task",
@@ -540,6 +546,9 @@ fn rank_entry(entry: &Map<String, Value>, needle: &str, tokens: &[String]) -> Op
         "target_task",
         "target_node",
         "report_path",
+        "probe_type",
+        "rough_control_verdict",
+        "config_sha256",
         "probe_type",
         "rough_control_verdict",
         "config_sha256",
@@ -1044,7 +1053,15 @@ mod research_tests {
         });
         assert!(validate_entry(&entry).is_err());
         entry["probe_type"] = json!("reflection_mobius");
+        entry["config_sha256"] = json!("c".repeat(64));
         entry["rough_control_verdict"] = json!("proved");
+        assert!(validate_entry(&entry).is_err());
+        entry["rough_control_verdict"] = json!("negative_finding");
+        entry["config_sha256"] = json!("not-a-hash");
+        assert!(validate_entry(&entry).is_err());
+        entry["config_sha256"] = json!("c".repeat(64));
+        assert!(validate_entry(&entry).is_ok());
+        entry.as_object_mut().unwrap().remove("probe_type");
         assert!(validate_entry(&entry).is_err());
     }
 }

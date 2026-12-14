@@ -26,20 +26,20 @@
         "n_window": "N/(2m)<=n<=N/m",
         "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
       },
-      "global_nu_plus_mass": 3530,
+      "global_nu_plus_mass": 3530.0,
       "global_nu_plus_mean": 0.07988668555240794,
       "prime_mass": 1.791759469228055,
       "prime_mean": -0.3868528072345416,
       "rough_controls": {
         "0.15": {
           "difference": -0.49092520542458684,
-          "mass": 442,
+          "mass": 442.0,
           "mean": 0.10407239819004525,
           "z": 3
         },
         "0.25": {
           "difference": -0.3731541770975553,
-          "mass": 292,
+          "mass": 292.0,
           "mean": -0.0136986301369863,
           "z": 10
         }
@@ -55,20 +55,20 @@
         "n_window": "N/(2m)<=n<=N/m",
         "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
       },
-      "global_nu_plus_mass": 34614,
+      "global_nu_plus_mass": 34614.0,
       "global_nu_plus_mean": 0.026232160397527012,
       "prime_mass": 1.791759469228055,
       "prime_mean": 0.3868528072345416,
       "rough_controls": {
         "0.15": {
           "difference": 0.4747249931459432,
-          "mass": 2754,
+          "mass": 2754.0,
           "mean": -0.0878721859114016,
           "z": 5
         },
         "0.25": {
           "difference": 0.4695333990535146,
-          "mass": 2298,
+          "mass": 2298.0,
           "mean": -0.08268059181897303,
           "z": 17
         }
@@ -84,20 +84,20 @@
         "n_window": "N/(2m)<=n<=N/m",
         "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
       },
-      "global_nu_plus_mass": 174692,
+      "global_nu_plus_mass": 174692.0,
       "global_nu_plus_mean": 0.06225814576511804,
       "prime_mass": 4.867534450455582,
-      "prime_mean": -0.05390085414658645,
+      "prime_mean": -0.05390085414658648,
       "rough_controls": {
         "0.15": {
           "difference": -0.16657141944873072,
-          "mass": 10260,
+          "mass": 10260.0,
           "mean": 0.11267056530214425,
           "z": 7
         },
         "0.25": {
-          "difference": -0.11640085414658645,
-          "mass": 8512,
+          "difference": -0.11640085414658648,
+          "mass": 8512.0,
           "mean": 0.0625,
           "z": 26
         }
@@ -113,20 +113,20 @@
         "n_window": "N/(2m)<=n<=N/m",
         "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"
       },
-      "global_nu_plus_mass": 347150,
+      "global_nu_plus_mass": 347150.0,
       "global_nu_plus_mean": 0.032176292668875124,
       "prime_mass": 1.791759469228055,
       "prime_mean": -0.3868528072345416,
       "rough_controls": {
         "0.15": {
           "difference": -0.3444517597977403,
-          "mass": 19858,
+          "mass": 19858.0,
           "mean": -0.04240104743680129,
           "z": 7
         },
         "0.25": {
           "difference": -0.34301471076486617,
-          "mass": 15466,
+          "mass": 15466.0,
           "mean": -0.04383809646967542,
           "z": 31
         }
@@ -140,6 +140,6 @@
   "target_task": "L-goldbach-blue-linnik-short-two-power-variance",
   "trend_loglog_slope": {
     "0.15": -1.762736270656024,
-    "0.25": -1.4760387203277439
+    "0.25": -1.4760387203277436
   }
 }

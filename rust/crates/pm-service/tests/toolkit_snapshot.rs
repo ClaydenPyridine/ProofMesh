@@ -3,7 +3,7 @@
 
 use pm_service::mcp::toolkit::ToolkitCatalog;
 use pm_service::mcp::toolkit_ops::{
-    barrier_entry, build_snapshot, extraction_draft, publish_snapshot, route_hints,
+    barrier_entry, build_snapshot, committed_files, extraction_draft, publish_snapshot, route_hints,
 };
 use serde_json::json;
 use std::fs;
@@ -210,6 +210,73 @@ fn build_publish_and_route_hints_from_committed_git_objects() {
     // Reject invalid source_repo upfront (http:// and embedded credentials).
     assert!(build_snapshot(&repo, &rev, "http://github.com/org/repo", true).is_err());
     assert!(build_snapshot(&repo, &rev, "https://user:pass@github.com/org/repo", true).is_err());
+}
+
+#[test]
+fn committed_files_handles_three_thousand_shards_without_pipe_deadlock() {
+    let tmp = TempDir::new("toolkit_many");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let _rev1 = seed_toolkit_repo(&repo);
+    for i in 0..3_000 {
+        let shard = json!({
+            "id": format!("shard-kit-{i:04}"),
+            "kind": "document",
+            "stage": "reference",
+            "summary": format!("Shard {i:04} exercises concurrent git cat-file batch I/O.")
+        });
+        write_file(
+            &repo,
+            &format!("docs/catalog.d/shard_{i:04}.json"),
+            &shard.to_string(),
+        );
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "add 3000 toolkit shards"]);
+    let rev = git(&repo, &["rev-parse", "HEAD"]);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = repo.clone();
+    let revision = rev.clone();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(committed_files(&root, &revision, true));
+    });
+    let files = rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("committed_files timed out (git cat-file --batch pipe deadlock?)")
+        .expect("valid multi-shard files");
+    worker.join().expect("snapshot worker thread");
+    assert_eq!(files.len(), 3_006);
+    assert!(files["docs/catalog.d/shard_2999.json"].contains("Shard 2999"));
+}
+
+#[test]
+fn publish_snapshot_atomically_replaces_existing_snapshot() {
+    let tmp = TempDir::new("toolkit_publish");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let rev = seed_toolkit_repo(&repo);
+    let source_repo = "https://github.com/Crescent12138/goldbach-grh-circle-toolkit";
+    let first = build_snapshot(&repo, &rev, source_repo, true).expect("first snapshot");
+    let out_file = tmp.path().join("out/toolkit-catalog.json");
+    publish_snapshot(&first, &out_file).expect("publish first snapshot");
+    let first_bytes = fs::read(&out_file).unwrap();
+
+    let mut second = first.clone();
+    second["entries"][0]["summary"] = json!("Updated snapshot for atomic replace regression.");
+    publish_snapshot(&second, &out_file).expect("replace existing snapshot");
+    let published = fs::read_to_string(&out_file).unwrap();
+    assert_ne!(first_bytes.as_slice(), published.as_bytes());
+    assert_eq!(
+        published,
+        format!("{}\n", serde_json::to_string(&second).unwrap())
+    );
+    let temp_leftovers = fs::read_dir(out_file.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".toolkit-"))
+        .count();
+    assert_eq!(temp_leftovers, 0);
 }
 
 #[test]

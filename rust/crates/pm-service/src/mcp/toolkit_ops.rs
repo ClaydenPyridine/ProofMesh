@@ -153,24 +153,32 @@ pub fn committed_files(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to spawn git cat-file --batch: {e}"))?;
-    {
-        let stdin = child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| "missing git cat-file stdin".to_string())?;
-        for (_, oid) in &blobs {
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "missing git cat-file stdin".to_string())?;
+    let oids: Vec<String> = blobs.iter().map(|(_, oid)| oid.clone()).collect();
+    // Write requests concurrently with draining stdout. Writing every OID before
+    // reading can deadlock once both pipe buffers fill up (e.g. thousands of shards).
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        for oid in &oids {
             writeln!(stdin, "{oid}").map_err(|e| format!("write git batch stdin: {e}"))?;
         }
-    }
+        Ok(())
+    });
     let output = child
         .wait_with_output()
         .map_err(|e| format!("git cat-file --batch wait failed: {e}"))?;
+    let write_res = writer
+        .join()
+        .map_err(|_| "git cat-file --batch writer thread panicked".to_string())?;
     if !output.status.success() {
         return Err(format!(
             "git cat-file --batch failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
+    write_res?;
 
     let data = &output.stdout;
     let mut offset = 0usize;
@@ -556,9 +564,9 @@ pub fn publish_snapshot(payload: &Value, out: &Path) -> Result<(), String> {
             .and_then(|_| file.sync_all())
             .map_err(|e| format!("write temp file failed: {e}"))?;
         drop(file);
-        if cfg!(windows) && out.exists() {
-            let _ = fs::remove_file(out);
-        }
+        // `fs::rename` replaces an existing destination atomically on Unix and on
+        // Windows (MoveFileExW with MOVEFILE_REPLACE_EXISTING). Never unlink the
+        // previous snapshot first: if the replace fails, the old snapshot must survive.
         fs::rename(&tmp_path, out).map_err(|e| format!("atomic replace failed: {e}"))?;
         Ok(())
     })();

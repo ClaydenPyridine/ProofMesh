@@ -1,0 +1,27 @@
+{
+  "id": "VaughanHeathBrownKitCore",
+  "kind": "lean",
+  "stage": "sieve-linnik",
+  "summary": "Mathlib 4.36 ArithmeticFunction ℝ Dirichlet-convolution Vaughan identity with truncated μ and Λ, plus a finite weighted-sum expansion into the Vaughan short term, two Type I sums with d ≤ U and m ≤ V, and the Type II bilinear sum with d > U and m > V.",
+  "path": "lean/GoldbachCircleToolkit/VaughanHeathBrownKitCore.lean",
+  "symbols": [
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.trunc",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.trunc_apply_of_le",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.trunc_apply_of_gt",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughan_identity",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughanShortTerm",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughanTypeISum",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughanTypeI2Sum",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughanTypeIISum",
+    "GoldbachCircleToolkit.VaughanHeathBrownKitCore.vaughan_finite_sum"
+  ],
+  "import": "GoldbachCircleToolkit.VaughanHeathBrownKitCore",
+  "imports": [
+    "Mathlib"
+  ],
+  "references": [
+    "lean/Examples/VaughanCoreConsumerDemo.lean",
+    "docs/attribution.d/VaughanHeathBrownKitCore.md",
+    "docs/research/VaughanHeathBrownKitCore_REUSE_VERIFIED.md"
+  ]
+}

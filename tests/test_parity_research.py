@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import math
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -219,6 +220,9 @@ class ParityResearchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "candidate.json"
             for change in ({"id": "bad id!"}, {"statement": "See /etc/passwd"},
+                           {"statement": "See (/etc/passwd)"},
+                           {"statement": "path=/etc/passwd"},
+                           {"statement": "See \\\\host\\share\\x"},
                            {"missing_inputs": [123]},
                            {"missing_inputs": ["duplicate", "duplicate"]},
                            {"id": research.REFERENCE_KIT_ID}):
@@ -293,6 +297,33 @@ class ParityResearchTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     research.main(["--batch-dir", str(folder), "--out-dir", str(out_dir), "--revision", "a" * 40])
+
+    def test_single_file_catalog_skips_parent_relative_report_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            candidate = folder / "candidate.json"
+            cfg = json.loads((ROOT / "docs" / "research" / "reflection_mobius.v02.json").read_text(encoding="utf-8"))
+            cfg["even_n"] = [100, 102, 104, 106]
+            candidate.write_text(json.dumps(cfg), encoding="utf-8")
+            catalog_path = folder / "catalog.json"
+            out_dir = folder / "out"
+            out_dir.mkdir()
+            previous_cwd = os.getcwd()
+            os.chdir(out_dir)
+            try:
+                research.main([
+                    str(candidate),
+                    "--out", "../report.json",
+                    "--catalog-out", str(catalog_path),
+                    "--revision", "a" * 40,
+                    "--lean-toolchain", "leanprover/lean4:v4.36.0",
+                ])
+            finally:
+                os.chdir(previous_cwd)
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            research_entries = [entry for entry in catalog["entries"] if entry["kind"] == "research"]
+            self.assertEqual(len(research_entries), 1)
+            self.assertNotIn("report_path", research_entries[0])
 
 
 if __name__ == "__main__":

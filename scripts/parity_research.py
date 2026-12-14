@@ -30,9 +30,46 @@ REFERENCE_KIT_ID = "short2-finite-variance-transfer"
 def _contains_local_path(value):
     if "file://" in value:
         return True
-    if re.search(r"(?<!\S)[A-Za-z]:[/\\]\S|(?<!\S)\\\\\S+\\", value):
-        return True
-    return bool(re.search(r"(?<!\S)/(?!/|\s)(?:\S+/\S+|\S+\.(?:lean|json|md|toml|txt|yaml|yml))", value))
+    # Mirror `pm_service::mcp::signatures::contains_local_path` byte for byte so a
+    # candidate accepted here can never be rejected later by Rust `ToolkitCatalog`.
+    data = value.encode("utf-8")
+    length = len(data)
+    ascii_ws = b" \t\n\x0c\r"
+
+    def is_boundary(index):
+        if index == 0:
+            return True
+        previous = data[index - 1]
+        return previous in ascii_ws or previous in b"(\"'="
+
+    for index in range(length):
+        if not is_boundary(index):
+            continue
+        byte = data[index]
+        if (index + 2 < length
+                and ((65 <= byte <= 90) or (97 <= byte <= 122))
+                and data[index + 1] == 58
+                and data[index + 2] in (92, 47)
+                and index + 3 < length
+                and data[index + 3] not in ascii_ws):
+            return True
+        if (index + 2 < length and byte == 92 and data[index + 1] == 92
+                and data[index + 2] not in ascii_ws):
+            rest = data[index + 2:].decode("utf-8")
+            token = rest.split(maxsplit=1)[0] if rest.split() else ""
+            if "\\" in token:
+                return True
+        if (byte == 47 and index + 1 < length and data[index + 1] not in ascii_ws
+                and data[index + 1] != 47):
+            rest = data[index + 1:].decode("utf-8")
+            token = rest.split(maxsplit=1)[0] if rest.split() else ""
+            first_segment, separator, _ = token.partition("/")
+            if separator and first_segment:
+                return True
+            if any(token.endswith(extension) for extension in (
+                    ".lean", ".json", ".md", ".toml", ".txt", ".yaml", ".yml")):
+                return True
+    return False
 
 
 def _catalog_text(value, field, limit=4096):
@@ -727,7 +764,11 @@ def main(argv=None):
             revision=args.revision or "",
             lean_toolchain=args.lean_toolchain,
             mathlib_rev=args.mathlib_rev,
-            report_path=args.out if args.out and not args.out.is_absolute() else None,
+            report_path=(
+                args.out
+                if args.out and not args.out.is_absolute() and ".." not in args.out.parts
+                else None
+            ),
         )
         args.catalog_out.parent.mkdir(parents=True, exist_ok=True)
         args.catalog_out.write_text(

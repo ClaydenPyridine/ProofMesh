@@ -78,7 +78,9 @@ fn v2_catalog() -> Value {
                 "family_id": "parity725-family-c",
                 "parity_class": "breaks_reflected_hN",
                 "shift_regime": "fixed_h",
-                "representation_kind": "divisor_slice"
+                "representation_kind": "divisor_slice",
+                "probe_type": "short_interval_entropy",
+                "rough_control_verdict": "negative_finding"
             },
             {
                 "kind": "literature",

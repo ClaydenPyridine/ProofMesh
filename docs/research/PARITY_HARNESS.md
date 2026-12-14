@@ -23,6 +23,15 @@ Three schema-2 configurations live beside this document:
 python scripts/parity_research.py --batch-dir docs/research --out-dir parity-out --timeout 120
 ```
 
+To also export a unified Rust-Host-searchable `toolkit_catalog.json` snapshot
+across all valid schema-2 candidates in the batch:
+
+```sh
+python scripts/parity_research.py --batch-dir docs/research --out-dir parity-out \
+  --catalog-out parity-catalog.json --revision <40-hex-sha> \
+  --lean-toolchain leanprover/lean4:v4.36.0
+```
+
 It reads at most 32 candidate JSON files (at most 1 MB each), with at most
 32 even `N` values per probe and sieve limit `<= 10^7`, and
 writes one deterministic report per schema-2 probe plus `index.json`. Run it
@@ -37,22 +46,24 @@ Both controls use the same statistic and are normalized by their own sample
 mass. The global control is `1+lambda(k)`. For each `N`, rough controls use
 `z=floor(N^delta)` with default `delta=0.15,0.25`, and weight 2 only for
 composites with even prime-factor multiplicity and smallest prime factor
-greater than `z`. Prime support is logarithmically weighted except in the
-Type II plugin, which uses `Lambda(mn)`. The latter is extremely sparse when
-both factors exceed 1: only same-prime powers survive. This baseline is a
-diagnostic of that limitation, not evidence of a useful Type II estimate.
+greater than `z`. Prime support is logarithmically weighted across all three
+probes; in `bilinear_type2`, weights are evaluated on the shifted target
+`r = N - m*k >= 3` over the dyadic Type II box `M <= m < 2M`,
+`N/(2m) <= k <= (N-3)/m`, giving `O(N)` prime mass instead of empty prime-power
+support.
 
 `reflection_mobius` measures signed `lambda(N+shift-k)` correlation and
 reports means and across-sample variance by `N mod 6`. The name is an API
 label; the implemented sign is Liouville, not Möbius. `bilinear_type2` tests
-configurable `alpha(m) beta(n)` in a dyadic `m` interval and a corresponding
-`n` range. `short_interval_entropy` compares empirical mutual information
-of `lambda(k+1)` and `lambda(k+offset)` in three short windows. Overlapping
-windows contribute each integer only once; reports list the effective
-intervals. These are
-finite, support-conditioned diagnostics. The log-log slope in each report is
-a fit of `log(abs(prime-control difference))` against `log(log N)`; it is not
-an asymptotic theorem.
+configurable `alpha(m) beta(k)` against shifted targets `r = N - m*k >= 3` in a
+dyadic `m` interval and corresponding `k` range. `short_interval_entropy`
+compares empirical mutual information of `lambda(k+1)` and `lambda(k+offset)`
+in three short windows. Overlapping windows contribute each integer only once;
+reports list the effective intervals. All three probes compute prime, global,
+and all rough-control columns in a single pass per `N`. These are finite,
+support-conditioned diagnostics. The log-log slope in each report is a fit of
+`log(abs(prime-control difference))` against `log(log N)`; it is not an
+asymptotic theorem.
 
 The conservative `candidate_positive` triage requires all rough controls to
 have mass at least 100 and same-sign separations greater than
@@ -68,14 +79,15 @@ The committed baseline reports at `N <= 10^6` are all negative findings:
 | Plugin | Prime statistic at `N=10^6` | Rough `delta=.25` | Verdict |
 | --- | ---: | ---: | --- |
 | `reflection_mobius` | -0.003215 | 0.003608 | `negative_finding` |
-| `bilinear_type2` | -0.386853 | -0.043838 | `negative_finding` |
+| `bilinear_type2` | 0.000778 | -0.004259 | `negative_finding` |
 | `short_interval_entropy` | 0.001498 bits | 0.000413 bits | `negative_finding` |
 
 The corresponding reports and configuration hashes are in the checked-in
 `*.v02.report.json` files. Their `target_node` is
-`short2_simultaneous_peaks`. To index a report, export a pinned catalog as
-in the command below. Research entries expose `probe_type`,
-`rough_control_verdict`, and `config_sha256`; search results keep
+`short2_simultaneous_peaks`. To index a single report or an entire batch,
+export a pinned catalog as shown above. Research entries expose `probe_type`,
+`rough_control_verdict`, and `config_sha256` (including in compacted
+`search_toolkit_catalog` results); search results keep
 `reuse_mode=research_reference` and are excluded by `only_importable=true`.
 
 The report computes Liouville signs by a smallest-prime-factor sieve. For each

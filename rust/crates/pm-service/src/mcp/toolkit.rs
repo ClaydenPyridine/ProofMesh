@@ -549,9 +549,6 @@ fn rank_entry(entry: &Map<String, Value>, needle: &str, tokens: &[String]) -> Op
         "probe_type",
         "rough_control_verdict",
         "config_sha256",
-        "probe_type",
-        "rough_control_verdict",
-        "config_sha256",
     ] {
         if let Some(s) = entry.get(key).and_then(Value::as_str) {
             if !s.is_empty() {
@@ -631,6 +628,9 @@ fn minimal_entry(entry: &Map<String, Value>) -> Value {
         "provenance_tier",
         "target_node",
         "report_path",
+        "probe_type",
+        "rough_control_verdict",
+        "config_sha256",
         "unrefereed",
         "digest_path",
         "importable_in_task",
@@ -1030,6 +1030,54 @@ mod research_tests {
             )
             .unwrap();
         assert_eq!(importable["entries"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn compacted_research_search_preserves_probe_metadata() {
+        let inputs: Vec<String> = (0..12)
+            .map(|i| format!("input-{i}-{}", "y".repeat(800)))
+            .collect();
+        let raw = json!({
+            "schema_version": 1,
+            "revision": "a".repeat(40),
+            "source_repo": "https://github.com/ProofMesh-org/ProofMesh",
+            "lean_toolchain": "leanprover/lean4:v4.36.0",
+            "mathlib_rev": null,
+            "entries": [{
+                "kind": "research", "id": "parity-compact", "title": "Compact parity probe",
+                "summary": "x".repeat(400), "status": "numerical",
+                "target_task": "BlueLinnik", "target_node": "short2_simultaneous_peaks",
+                "deduction": "No implication", "required_saving": "1.9 N D^2",
+                "missing_inputs": inputs,
+                "report_sha256": "b".repeat(64),
+                "report_path": "docs/research/bilinear_type2.v02.report.json",
+                "probe_type": "bilinear_type2",
+                "rough_control_verdict": "negative_finding",
+                "config_sha256": "c".repeat(64)
+            }]
+        });
+        let catalog = ToolkitCatalog::from_json_str(&raw.to_string()).unwrap();
+        let result = catalog
+            .search(
+                "bilinear_type2",
+                None,
+                None,
+                &SignatureIndex::default(),
+                None,
+                Some("research"),
+                None,
+                false,
+                5,
+                0,
+            )
+            .unwrap();
+        let hit = &result["entries"][0];
+        assert_eq!(hit["compacted"], true);
+        assert_eq!(hit["reuse_mode"], "research_reference");
+        assert_eq!(hit["probe_type"], "bilinear_type2");
+        assert_eq!(hit["rough_control_verdict"], "negative_finding");
+        assert_eq!(hit["config_sha256"], "c".repeat(64));
+        assert_eq!(hit["target_node"], "short2_simultaneous_peaks");
     }
 
     #[test]

@@ -173,6 +173,8 @@ class ParityResearchTests(unittest.TestCase):
                 for row in report["rows"]:
                     self.assertGreater(row["prime_mass"], 0)
                     self.assertGreater(row["rough_controls"]["0.25"]["mass"], 0)
+                if name == "bilinear_type2":
+                    self.assertGreater(report["rows"][-1]["prime_mass"], 10000)
                 catalog = research.catalog_payload(report, revision="a" * 40,
                                                    lean_toolchain="leanprover/lean4:v4.36.0")
                 entry = catalog["entries"][0]
@@ -192,6 +194,38 @@ class ParityResearchTests(unittest.TestCase):
             self.assertLess(abs(row["prime_mean"] + 1), 0.01)
             self.assertAlmostEqual(row["rough_controls"]["0.25"]["mean"], -1)
             self.assertGreater(row["global_nu_plus_mean"] - row["prime_mean"], 0.1)
+
+    def test_batch_catalog_export_and_cli_flag_guards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in research.PROBES:
+                cfg = json.loads((ROOT / "docs" / "research" / f"{name}.v02.json").read_text(encoding="utf-8"))
+                cfg["even_n"] = [100, 102, 104, 106]
+                (folder / f"{name}.json").write_text(json.dumps(cfg), encoding="utf-8")
+            out_dir = folder / "out"
+            catalog_path = folder / "catalog.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                research.main([
+                    "--batch-dir", str(folder),
+                    "--out-dir", str(out_dir),
+                    "--catalog-out", str(catalog_path),
+                    "--revision", "a" * 40,
+                    "--lean-toolchain", "leanprover/lean4:v4.36.0",
+                ])
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            research_entries = [e for e in catalog["entries"] if e["kind"] == "research"]
+            self.assertEqual(len(research_entries), 3)
+            self.assertEqual({e["probe_type"] for e in research_entries}, set(research.PROBES))
+            for entry in research_entries:
+                self.assertEqual(entry["rough_control_verdict"], "negative_finding")
+                self.assertEqual(len(entry["config_sha256"]), 64)
+                self.assertNotIn("import", entry)
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    research.main(["--batch-dir", str(folder), "--out-dir", str(out_dir), "--out", str(folder / "x.json")])
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    research.main(["--batch-dir", str(folder), "--out-dir", str(out_dir), "--revision", "a" * 40])
 
 
 if __name__ == "__main__":

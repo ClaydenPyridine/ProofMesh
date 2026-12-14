@@ -18,6 +18,11 @@ SCHEMA = 1
 MAX_N = 10_000_000
 PROBES = ("reflection_mobius", "bilinear_type2", "short_interval_entropy")
 DEFAULT_ROUGHNESS = (0.15, 0.25)
+OPTION_FIELDS = {
+    "reflection_mobius": {"shift", "statistic", "small_prime_cutoff"},
+    "bilinear_type2": {"alpha", "beta", "m_exp"},
+    "short_interval_entropy": {"window", "offset"},
+}
 
 
 def _reject_json_constant(value):
@@ -30,13 +35,23 @@ def load_candidate(path):
         raise ValueError("candidate JSON exceeds 1 MB")
     raw = Path(path).read_bytes().replace(b"\r\n", b"\n")
     spec = json.loads(raw, parse_constant=_reject_json_constant)
-    required = {"schema_version", "id", "statement", "target_task", "target_node",
-                "node_version", "mode", "even_n", "deduction", "required_saving",
-                "missing_inputs", "proof_status"}
+    required = {
+        "schema_version", "id", "statement", "target_task", "target_node",
+        "node_version", "mode", "even_n", "deduction", "required_saving",
+        "missing_inputs", "proof_status",
+    }
     if not isinstance(spec, dict) or not required <= spec.keys():
         raise ValueError("candidate lacks route or statement fields")
-    legacy = type(spec["schema_version"]) is int and spec["schema_version"] == SCHEMA and spec["mode"] == "prime_liouville_shift"
-    probe = type(spec["schema_version"]) is int and spec["schema_version"] == 2 and spec["mode"] == "probe"
+    legacy = (
+        type(spec["schema_version"]) is int
+        and spec["schema_version"] == SCHEMA
+        and spec["mode"] == "prime_liouville_shift"
+    )
+    probe = (
+        type(spec["schema_version"]) is int
+        and spec["schema_version"] == 2
+        and spec["mode"] == "probe"
+    )
     if not (legacy or probe):
         raise ValueError("unsupported candidate schema or mode")
     if probe and "probe_type" not in spec:
@@ -54,9 +69,9 @@ def load_candidate(path):
     if not isinstance(spec["missing_inputs"], list) or not spec["missing_inputs"]:
         raise ValueError("missing_inputs must be a nonempty list")
     values = spec["even_n"]
-    if (not isinstance(values, list) or not values or
-            any(type(n) is not int or n < 8 or n > MAX_N or n % 2 for n in values) or
-            values != sorted(set(values))):
+    if (not isinstance(values, list) or not values
+            or any(type(n) is not int or n < 8 or n > MAX_N or n % 2 for n in values)
+            or values != sorted(set(values))):
         raise ValueError(f"even_n must be sorted distinct even integers in [8, {MAX_N}]")
     return spec, hashlib.sha256(raw).hexdigest()
 
@@ -108,12 +123,14 @@ def row(n, spf, lam, *, deadline=None):
         raise ValueError("sample has zero prime or control mass")
     prime_mean = prime_signed / prime_mass
     control_mean = control_signed / control_mass
-    return {"N": n, "prime_count": prime_count, "control_support_count": control_count,
-            "prime_log_mass": prime_mass, "nu_plus_mass": control_mass,
-            "nu_plus_scale_to_prime_mass": prime_mass / control_mass,
-            "prime_signed_mean": prime_mean, "nu_plus_signed_mean": control_mean,
-            "separation": prime_mean - control_mean,
-            "normalization": "both signed sums divided by their own total weight on odd 3<=p<N"}
+    return {
+        "N": n, "prime_count": prime_count, "control_support_count": control_count,
+        "prime_log_mass": prime_mass, "nu_plus_mass": control_mass,
+        "nu_plus_scale_to_prime_mass": prime_mass / control_mass,
+        "prime_signed_mean": prime_mean, "nu_plus_signed_mean": control_mean,
+        "separation": prime_mean - control_mean,
+        "normalization": "both signed sums divided by their own total weight on odd 3<=p<N",
+    }
 
 
 def run(path, *, deadline=None):
@@ -122,15 +139,17 @@ def run(path, *, deadline=None):
         return run_probe(spec, sha, deadline=deadline)
     spf, lam = arithmetic_tables(max(spec["even_n"]), deadline=deadline)
     rows = [row(n, spf, lam, deadline=deadline) for n in spec["even_n"]]
-    return {"schema_version": SCHEMA, "candidate_id": spec["id"],
-            "candidate_sha256": sha, "statement": spec["statement"],
-            "target_task": spec["target_task"], "target_node": spec["target_node"],
-            "node_version": spec["node_version"], "deduction": spec["deduction"],
-            "required_saving": spec["required_saving"],
-            "missing_inputs": spec["missing_inputs"], "proof_status": "numerical",
-            "method": "exact integer Liouville sieve; log-weighted primes; matched-mass 1+lambda control",
-            "quantifiers_tested": "only listed finite even N; no uniform or asymptotic inference",
-            "rows": rows}
+    return {
+        "schema_version": SCHEMA, "candidate_id": spec["id"],
+        "candidate_sha256": sha, "statement": spec["statement"],
+        "target_task": spec["target_task"], "target_node": spec["target_node"],
+        "node_version": spec["node_version"], "deduction": spec["deduction"],
+        "required_saving": spec["required_saving"],
+        "missing_inputs": spec["missing_inputs"], "proof_status": "numerical",
+        "method": "exact integer Liouville sieve; log-weighted primes; matched-mass 1+lambda control",
+        "quantifiers_tested": "only listed finite even N; no uniform or asymptotic inference",
+        "rows": rows,
+    }
 
 
 def _rough_weight(k, spf, lam, threshold):
@@ -138,74 +157,127 @@ def _rough_weight(k, spf, lam, threshold):
     return 2 if k > 1 and spf[k] != k and spf[k] > threshold and lam[k] == 1 else 0
 
 
-def _weights(k, spf, lam, threshold):
-    return (math.log(k) if k > 1 and spf[k] == k else 0.0,
-            1 + lam[k] if k > 1 else 0, _rough_weight(k, spf, lam, threshold))
+def _normalize_thresholds(thresholds):
+    if isinstance(thresholds, int):
+        return [thresholds]
+    return list(thresholds)
 
 
-def _weighted_values(masses, signed):
-    return [(total / mass if mass else None, mass)
-            for total, mass in zip(signed, masses)]
+def _mean_mass(total, mass):
+    return (total / mass if mass else None, mass)
 
 
-def _reflection(n, spf, lam, threshold, spec, deadline):
-    masses = [0.0, 0.0, 0.0]
-    signed = [0.0, 0.0, 0.0]
+def _reflection(n, spf, lam, thresholds, spec, deadline):
+    zs = _normalize_thresholds(thresholds)
+    prime_mass = prime_signed = global_mass = global_signed = 0.0
+    rough_masses = [0.0] * len(zs)
+    rough_signed = [0.0] * len(zs)
     shift = spec.get("shift", 0)
+    small_factor = spec.get("statistic") == "small_factor"
+    cutoff = spec.get("small_prime_cutoff", 3)
+    lam_max = len(lam) - 1
     for k in range(3, n, 2):
         if k % 16384 == 3 and time.monotonic() > deadline:
             raise TimeoutError("research time limit exceeded")
         reflected = n + shift - k
-        if reflected < 1 or reflected > len(lam) - 1:
+        if reflected < 1 or reflected > lam_max:
             continue
-        sign = (1 if spf[k] <= spec.get("small_prime_cutoff", 3) else -1) if spec.get("statistic") == "small_factor" else lam[reflected]
-        for i, weight in enumerate(_weights(k, spf, lam, threshold)):
-            masses[i] += weight
-            signed[i] += weight * sign
-    values = _weighted_values(masses, signed)
-    return values, {"residue_mod_6": n % 6, "shift": shift,
-                    "prime_variance": 1 - values[0][0] ** 2 if values[0][0] is not None else None}
+        sign = (1 if spf[k] <= cutoff else -1) if small_factor else lam[reflected]
+        p_fac = spf[k]
+        if p_fac == k:
+            weight = math.log(k)
+            prime_mass += weight
+            prime_signed += weight * sign
+        elif lam[k] == 1:
+            global_mass += 2.0
+            global_signed += 2.0 * sign
+            for idx, z in enumerate(zs):
+                if p_fac > z:
+                    rough_masses[idx] += 2.0
+                    rough_signed[idx] += 2.0 * sign
+    prime_pair = _mean_mass(prime_signed, prime_mass)
+    global_pair = _mean_mass(global_signed, global_mass)
+    rough_pairs = [_mean_mass(s, m) for s, m in zip(rough_signed, rough_masses)]
+    detail = {
+        "residue_mod_6": n % 6,
+        "shift": shift,
+        "prime_variance": 1 - prime_pair[0] ** 2 if prime_pair[0] is not None else None,
+    }
+    return (prime_pair, global_pair, rough_pairs), detail
 
 
-def _von_mangoldt(k, spf):
-    p = spf[k]
-    while k > 1 and k % p == 0:
-        k //= p
-    return math.log(p) if k == 1 else 0.0
-
-
-def _bilinear(n, spf, lam, threshold, spec, deadline):
+def _bilinear(n, spf, lam, thresholds, spec, deadline):
+    """Shifted Type II bilinear diagnostic on r = N - m*k against parity controls."""
+    zs = _normalize_thresholds(thresholds)
     lo = max(2, int(n ** spec.get("m_exp", 0.35)))
     hi = min(n // 2, 2 * lo)
-    masses = [0.0, 0.0, 0.0]
-    signed = [0.0, 0.0, 0.0]
+    alpha_mode = spec.get("alpha", "mod3")
+    beta_mode = spec.get("beta", "liouville")
+    prime_mass = prime_signed = global_mass = global_signed = 0.0
+    rough_masses = [0.0] * len(zs)
+    rough_signed = [0.0] * len(zs)
     for m in range(lo, hi):
         if time.monotonic() > deadline:
             raise TimeoutError("research time limit exceeded")
-        alpha = (lam[m] if spec.get("alpha", "mod3") == "liouville" else
-                 (1 if m % 3 == 1 else -1 if m % 3 == 2 else 0)
-                 if spec.get("alpha", "mod3") == "mod3" else 1)
-        for k in range(max(2, n // (2 * m)), min(n // m, n) + 1):
-            product = m * k
-            if product > n:
-                continue
-            beta = lam[k] if spec.get("beta", "liouville") == "liouville" else 1
+        if alpha_mode == "liouville":
+            alpha = lam[m]
+        elif alpha_mode == "mod3":
+            rem = m % 3
+            alpha = 1 if rem == 1 else (-1 if rem == 2 else 0)
+        else:
+            alpha = 1
+        k_lo = max(2, n // (2 * m))
+        k_hi = min((n - 3) // m, n)
+        for k in range(k_lo, k_hi + 1):
+            shifted = n - m * k
+            beta = lam[k] if beta_mode == "liouville" else 1
             sign = alpha * beta
-            for i, weight in enumerate((_von_mangoldt(product, spf),
-                                        1 + lam[product],
-                                        _rough_weight(product, spf, lam, threshold))):
-                masses[i] += weight
-                signed[i] += weight * sign
-    values = _weighted_values(masses, signed)
-    return values, {"m_range": [lo, hi], "n_window": "N/(2m)<=n<=N/m",
-                    "warning": "Lambda(mn) is sparse when m,n>1; same-prime powers are its only support"}
+            p_fac = spf[shifted]
+            if p_fac == shifted:
+                weight = math.log(shifted)
+                prime_mass += weight
+                prime_signed += weight * sign
+            elif lam[shifted] == 1:
+                global_mass += 2.0
+                global_signed += 2.0 * sign
+                for idx, z in enumerate(zs):
+                    if p_fac > z:
+                        rough_masses[idx] += 2.0
+                        rough_signed[idx] += 2.0 * sign
+    prime_pair = _mean_mass(prime_signed, prime_mass)
+    global_pair = _mean_mass(global_signed, global_mass)
+    rough_pairs = [_mean_mass(s, m) for s, m in zip(rough_signed, rough_masses)]
+    detail = {
+        "m_range": [lo, hi],
+        "n_window": "N/(2m)<=k<=(N-3)/m",
+        "target": "shifted r = N - m*k >= 3",
+    }
+    return (prime_pair, global_pair, rough_pairs), detail
 
 
-def _entropy(n, spf, lam, threshold, spec, deadline):
+def _mutual_information(counts):
+    total = sum(counts)
+    if not total:
+        return None, 0.0
+    probabilities = [c / total for c in counts]
+    px = [probabilities[0] + probabilities[1], probabilities[2] + probabilities[3]]
+    py = [probabilities[0] + probabilities[2], probabilities[1] + probabilities[3]]
+    info = sum(
+        p * math.log2(p / (px[i // 2] * py[i % 2]))
+        for i, p in enumerate(probabilities)
+        if p
+    )
+    return info, total
+
+
+def _entropy(n, spf, lam, thresholds, spec, deadline):
+    zs = _normalize_thresholds(thresholds)
     h = spec.get("window", max(16, int(math.log(n) ** 2)))
     offset = spec.get("offset", 2)
     starts = [n // 4, n // 2, max(3, n - h - offset - 1)]
-    columns = [[0.0] * 4 for _ in range(3)]
+    prime_counts = [0.0] * 4
+    global_counts = [0.0] * 4
+    rough_counts = [[0.0] * 4 for _ in zs]
     effective_windows = []
     last_end = 0
     for start in starts:
@@ -219,32 +291,112 @@ def _entropy(n, spf, lam, threshold, spec, deadline):
             if k % 16384 == 0 and time.monotonic() > deadline:
                 raise TimeoutError("research time limit exceeded")
             pattern = (lam[k + 1] == 1) * 2 + (lam[k + offset] == 1)
-            for counts, weight in zip(columns, _weights(k, spf, lam, threshold)):
-                counts[pattern] += weight
-    def information(counts):
-        total = sum(counts)
-        if not total:
-            return None, 0.0
-        probabilities = [c / total for c in counts]
-        px = [probabilities[0] + probabilities[1], probabilities[2] + probabilities[3]]
-        py = [probabilities[0] + probabilities[2], probabilities[1] + probabilities[3]]
-        return sum(p * math.log2(p / (px[i // 2] * py[i % 2])) for i, p in enumerate(probabilities) if p), total
-    values = [information(counts) for counts in columns]
-    return values, {"window": h, "offset": offset, "window_starts": starts,
-                    "effective_windows": effective_windows,
-                    "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)"}
+            p_fac = spf[k]
+            if p_fac == k:
+                prime_counts[pattern] += math.log(k)
+            elif lam[k] == 1:
+                global_counts[pattern] += 2.0
+                for idx, z in enumerate(zs):
+                    if p_fac > z:
+                        rough_counts[idx][pattern] += 2.0
+    prime_pair = _mutual_information(prime_counts)
+    global_pair = _mutual_information(global_counts)
+    rough_pairs = [_mutual_information(counts) for counts in rough_counts]
+    detail = {
+        "window": h,
+        "offset": offset,
+        "window_starts": starts,
+        "effective_windows": effective_windows,
+        "metric": "empirical mutual information in bits of lambda(k+1),lambda(k+offset)",
+    }
+    return (prime_pair, global_pair, rough_pairs), detail
 
 
 def _trend(rows, delta):
-    points = [(math.log(math.log(row["N"])),
-               math.log(abs(row["rough_controls"][str(delta)]["difference"])))
-              for row in rows if row["rough_controls"][str(delta)]["difference"] not in (None, 0)]
+    points = [
+        (math.log(math.log(row["N"])),
+         math.log(abs(row["rough_controls"][str(delta)]["difference"])))
+        for row in rows
+        if row["rough_controls"][str(delta)]["difference"] not in (None, 0)
+    ]
     if len(points) < 2:
         return None
     xbar = sum(x for x, _ in points) / len(points)
     ybar = sum(y for _, y in points) / len(points)
     denominator = sum((x - xbar) ** 2 for x, _ in points)
-    return sum((x - xbar) * (y - ybar) for x, y in points) / denominator if denominator else None
+    return (
+        sum((x - xbar) * (y - ybar) for x, y in points) / denominator
+        if denominator
+        else None
+    )
+
+
+def _validate_probe_even_n(values):
+    if (not isinstance(values, list)
+            or not 4 <= len(values) <= 32
+            or any(type(n) is not int or n < 100 or n > MAX_N or n % 2 for n in values)
+            or values != sorted(set(values))):
+        raise ValueError("probe requires four sorted distinct even N within bounds")
+    return values
+
+
+def _validate_roughness_exp(deltas):
+    if (not isinstance(deltas, list)
+            or not 1 <= len(deltas) <= 8
+            or any(type(d) is not float or not math.isfinite(d) or not 0 < d < 0.5 for d in deltas)
+            or len({str(d) for d in deltas}) != len(deltas)):
+        raise ValueError("roughness_exp must contain 1..8 distinct finite exponents in (0,0.5)")
+    return deltas
+
+
+def _validate_probe_options(probe, spec):
+    for other, fields in OPTION_FIELDS.items():
+        if other != probe and any(key in spec for key in fields):
+            raise ValueError("probe-specific option used for another probe_type")
+    if probe == "bilinear_type2":
+        exponent = spec.get("m_exp", 0.35)
+        if spec.get("alpha", "mod3") not in ("liouville", "one", "mod3"):
+            raise ValueError("unsupported bilinear weights or range")
+        if spec.get("beta", "liouville") not in ("liouville", "one"):
+            raise ValueError("unsupported bilinear weights or range")
+        if (type(exponent) is not float or not math.isfinite(exponent)
+                or not 0.25 <= exponent <= 0.5):
+            raise ValueError("unsupported bilinear weights or range")
+    elif probe == "short_interval_entropy":
+        offset, window = spec.get("offset", 2), spec.get("window", 64)
+        if type(offset) is not int or not 2 <= offset <= 64:
+            raise ValueError("invalid entropy window or offset")
+        if type(window) is not int or not 16 <= window <= 100000:
+            raise ValueError("invalid entropy window or offset")
+    else:
+        shift = spec.get("shift", 0)
+        cutoff = spec.get("small_prime_cutoff", 3)
+        if type(shift) is not int or not -64 <= shift <= 64:
+            raise ValueError("invalid reflection shift or statistic")
+        if spec.get("statistic", "liouville") not in ("liouville", "small_factor"):
+            raise ValueError("invalid reflection shift or statistic")
+        if type(cutoff) is not int or not 2 <= cutoff <= 100:
+            raise ValueError("invalid reflection shift or statistic")
+
+
+def _triage_verdict(rows, deltas, trends):
+    # A deliberately conservative finite-data triage, never a proof claim.
+    for delta in deltas:
+        key = str(delta)
+        slope = trends[key]
+        if slope is None or slope <= -0.1:
+            return "negative_finding"
+        tail = [row["rough_controls"][key] for row in rows[-3:]]
+        if any(
+            item["mass"] < 100
+            or item["difference"] is None
+            or abs(item["difference"]) <= 5 / math.sqrt(item["mass"])
+            for item in tail
+        ):
+            return "negative_finding"
+        if len({item["difference"] > 0 for item in tail}) != 1:
+            return "negative_finding"
+    return "candidate_positive"
 
 
 def run_probe(spec, sha, *, deadline=None):
@@ -255,135 +407,187 @@ def run_probe(spec, sha, *, deadline=None):
         raise ValueError("unknown probe_type")
     if spec["proof_status"] != "numerical":
         raise ValueError("finite experiments must have numerical proof_status")
-    values = spec["even_n"]
-    if (not isinstance(values, list) or not 4 <= len(values) <= 32 or
-            any(type(n) is not int or n < 100 or n > MAX_N or n % 2 for n in values) or
-            values != sorted(set(values))):
-        raise ValueError("probe requires four sorted distinct even N within bounds")
-    deltas = spec.get("roughness_exp", list(DEFAULT_ROUGHNESS))
-    if (not isinstance(deltas, list) or not 1 <= len(deltas) <= 8 or
-            any(type(d) is not float or not math.isfinite(d) or
-                not 0 < d < 0.5 for d in deltas) or
-            len({str(d) for d in deltas}) != len(deltas)):
-        raise ValueError("roughness_exp must contain 1..8 distinct finite exponents in (0,0.5)")
-    option_fields = {"reflection_mobius": {"shift", "statistic", "small_prime_cutoff"},
-                     "bilinear_type2": {"alpha", "beta", "m_exp"},
-                     "short_interval_entropy": {"window", "offset"}}
-    if any(key in spec for other, fields in option_fields.items()
-           if other != probe for key in fields):
-        raise ValueError("probe-specific option used for another probe_type")
-    if probe == "bilinear_type2":
-        exponent = spec.get("m_exp", 0.35)
-        if (spec.get("alpha", "mod3") not in ("liouville", "one", "mod3") or
-                spec.get("beta", "liouville") not in ("liouville", "one") or
-                type(exponent) is not float or not math.isfinite(exponent) or
-                not 0.25 <= exponent <= 0.5):
-            raise ValueError("unsupported bilinear weights or range")
-    elif probe == "short_interval_entropy":
-        offset, window = spec.get("offset", 2), spec.get("window", 64)
-        if (type(offset) is not int or not 2 <= offset <= 64 or
-                type(window) is not int or not 16 <= window <= 100000):
-            raise ValueError("invalid entropy window or offset")
-    else:
-        shift, cutoff = spec.get("shift", 0), spec.get("small_prime_cutoff", 3)
-        if (type(shift) is not int or not -64 <= shift <= 64 or
-                spec.get("statistic", "liouville") not in ("liouville", "small_factor") or
-                type(cutoff) is not int or not 2 <= cutoff <= 100):
-            raise ValueError("invalid reflection shift or statistic")
+    values = _validate_probe_even_n(spec["even_n"])
+    deltas = _validate_roughness_exp(spec.get("roughness_exp", list(DEFAULT_ROUGHNESS)))
+    _validate_probe_options(probe, spec)
     if deadline is None:
         deadline = time.monotonic() + 120
-    sieve_limit = max(values) + max(0, spec.get("shift", 0)) if probe == "reflection_mobius" else max(values)
+    sieve_limit = (
+        max(values) + max(0, spec.get("shift", 0))
+        if probe == "reflection_mobius"
+        else max(values)
+    )
     if sieve_limit > MAX_N:
         raise ValueError("shift would exceed the sieve N bound")
     spf, lam = arithmetic_tables(sieve_limit, deadline=deadline)
-    engine = {"reflection_mobius": _reflection, "bilinear_type2": _bilinear,
-              "short_interval_entropy": _entropy}[probe]
+    engine = {
+        "reflection_mobius": _reflection,
+        "bilinear_type2": _bilinear,
+        "short_interval_entropy": _entropy,
+    }[probe]
     rows = []
     for n in values:
-        global_values, detail = engine(n, spf, lam, 0, spec, deadline)
+        zs = [int(n ** delta) for delta in deltas]
+        (prime_pair, global_pair, rough_pairs), detail = engine(
+            n, spf, lam, zs, spec, deadline
+        )
+        prime, prime_mass = prime_pair
+        global_mean, global_mass = global_pair
         rough = {}
-        for delta in deltas:
-            threshold = int(n ** delta)
-            values_at_z, _ = engine(n, spf, lam, threshold, spec, deadline)
-            prime, mass = global_values[0]
-            control, rough_mass = values_at_z[2]
-            rough[str(delta)] = {"z": threshold, "mean": control, "mass": rough_mass,
-                                 "difference": prime - control if prime is not None and control is not None else None}
-        prime, prime_mass = global_values[0]
-        global_mean, global_mass = global_values[1]
-        rows.append({"N": n, "prime_mean": prime, "prime_mass": prime_mass,
-                     "global_nu_plus_mean": global_mean, "global_nu_plus_mass": global_mass,
-                     "rough_controls": rough, "detail": detail})
+        for delta, threshold, (control, rough_mass) in zip(deltas, zs, rough_pairs):
+            rough[str(delta)] = {
+                "z": threshold,
+                "mean": control,
+                "mass": rough_mass,
+                "difference": (
+                    prime - control
+                    if prime is not None and control is not None
+                    else None
+                ),
+            }
+        rows.append({
+            "N": n,
+            "prime_mean": prime,
+            "prime_mass": prime_mass,
+            "global_nu_plus_mean": global_mean,
+            "global_nu_plus_mass": global_mass,
+            "rough_controls": rough,
+            "detail": detail,
+        })
     trends = {str(delta): _trend(rows, delta) for delta in deltas}
     groups = {}
     if probe == "reflection_mobius":
         for residue in (0, 2, 4):
-            samples = [r["prime_mean"] for r in rows if r["N"] % 6 == residue and r["prime_mean"] is not None]
+            samples = [
+                r["prime_mean"]
+                for r in rows
+                if r["N"] % 6 == residue and r["prime_mean"] is not None
+            ]
             if samples:
                 mean = sum(samples) / len(samples)
-                groups[str(residue)] = {"count": len(samples), "mean": mean,
-                                        "variance": sum((x - mean) ** 2 for x in samples) / len(samples)}
-    # A deliberately conservative finite-data triage, never a proof claim.
-    positive = all(trends[str(delta)] is not None and trends[str(delta)] > -0.1 and
-                   all(row["rough_controls"][str(delta)]["mass"] >= 100 and
-                       row["rough_controls"][str(delta)]["difference"] is not None and
-                       abs(row["rough_controls"][str(delta)]["difference"]) >
-                       5 / math.sqrt(row["rough_controls"][str(delta)]["mass"])
-                       for row in rows[-3:]) and
-                   len({row["rough_controls"][str(delta)]["difference"] > 0 for row in rows[-3:]}) == 1
-                   for delta in deltas)
-    return {"schema_version": 2, "candidate_id": spec["id"], "candidate_sha256": sha,
-            "probe_type": probe, "rough_control_verdict": "candidate_positive" if positive else "negative_finding",
-            "proof_status": "numerical", "target_task": spec["target_task"],
-            "target_node": spec["target_node"], "statement": spec["statement"],
-            "deduction": spec["deduction"], "required_saving": spec["required_saving"],
-            "missing_inputs": spec["missing_inputs"], "roughness_exp": deltas,
-            "trend_loglog_slope": trends, "rows": rows,
-            "residue_mod_6_groups": groups,
-            "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only"}
+                groups[str(residue)] = {
+                    "count": len(samples),
+                    "mean": mean,
+                    "variance": sum((x - mean) ** 2 for x in samples) / len(samples),
+                }
+    verdict = _triage_verdict(rows, deltas, trends)
+    return {
+        "schema_version": 2,
+        "candidate_id": spec["id"],
+        "candidate_sha256": sha,
+        "probe_type": probe,
+        "rough_control_verdict": verdict,
+        "proof_status": "numerical",
+        "target_task": spec["target_task"],
+        "target_node": spec["target_node"],
+        "statement": spec["statement"],
+        "deduction": spec["deduction"],
+        "required_saving": spec["required_saving"],
+        "missing_inputs": spec["missing_inputs"],
+        "roughness_exp": deltas,
+        "trend_loglog_slope": trends,
+        "rows": rows,
+        "residue_mod_6_groups": groups,
+        "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only",
+    }
 
 
-def catalog_payload(report, *, revision, lean_toolchain, mathlib_rev=None, report_path=None):
-    """Export a Host-searchable snapshot; experimental entries never import."""
-    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
-        raise ValueError("revision must be a lowercase 40-character Git SHA")
-    if mathlib_rev is not None and (len(mathlib_rev) != 40 or
-                                    any(c not in "0123456789abcdef" for c in mathlib_rev)):
-        raise ValueError("mathlib_rev must be a lowercase 40-character Git SHA")
-    if not lean_toolchain or len(lean_toolchain) > 128:
-        raise ValueError("lean_toolchain is required")
-    signature = (Path(__file__).resolve().parents[1] / "docs" / "research" /
-                 "short2_finite_variance_transfer.signature").read_text(encoding="utf-8").strip()
-    canonical = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+def _build_research_entry(report, *, report_path=None):
+    canonical = json.dumps(
+        report, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
     digest = hashlib.sha256(canonical).hexdigest()
-    research_entry = {"kind": "research", "id": report["candidate_id"],
-                      "title": "Prime vs Liouville parity-control diagnostic for Goldbach",
-                      "summary": report["statement"], "status": "numerical",
-                      "target_task": report["target_task"], "target_node": report["target_node"],
-                      "deduction": report["deduction"], "required_saving": report["required_saving"],
-                      "missing_inputs": report["missing_inputs"], "report_sha256": digest,
-                      "tags": ["goldbach", "parity", "blue-linnik", "signed-correlation"]}
+    research_entry = {
+        "kind": "research",
+        "id": report["candidate_id"],
+        "title": "Prime vs Liouville parity-control diagnostic for Goldbach",
+        "summary": report["statement"],
+        "status": "numerical",
+        "target_task": report["target_task"],
+        "target_node": report["target_node"],
+        "deduction": report["deduction"],
+        "required_saving": report["required_saving"],
+        "missing_inputs": report["missing_inputs"],
+        "report_sha256": digest,
+        "tags": ["goldbach", "parity", "blue-linnik", "signed-correlation"],
+    }
     if "probe_type" in report:
-        research_entry.update(probe_type=report["probe_type"],
-                              rough_control_verdict=report["rough_control_verdict"],
-                              config_sha256=report["candidate_sha256"])
+        research_entry.update(
+            probe_type=report["probe_type"],
+            rough_control_verdict=report["rough_control_verdict"],
+            config_sha256=report["candidate_sha256"],
+        )
     if report_path is not None:
         path = Path(report_path)
         if path.is_absolute() or ".." in path.parts:
             raise ValueError("report_path must be relative to the repository")
         research_entry["report_path"] = path.as_posix()
-    return {"schema_version": 1, "revision": revision,
-            "source_repo": "https://github.com/ProofMesh-org/ProofMesh",
-            "lean_toolchain": lean_toolchain, "mathlib_rev": mathlib_rev,
-            "entries": [
-                research_entry,
-                {"kind": "kit", "id": "short2-finite-variance-transfer",
-                 "stage": "finite_variance", "source_kind": "lean_checked_snapshot",
-                 "summary": "Lean-checked finite variance reduction recorded in the Blue Linnik node snapshot; reference-only until its source module is indexed and importable.",
-                 "symbols": ["short2_finite_variance_transfer"],
-                 "checked_signature": signature,
-                 "references": ["L-goldbach-blue-linnik-short-two-power-variance / short2_finite_variance_transfer / node version 1"]},
-            ]}
+    return research_entry
+
+
+def _validate_catalog_pins(revision, lean_toolchain, mathlib_rev):
+    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+        raise ValueError("revision must be a lowercase 40-character Git SHA")
+    if mathlib_rev is not None and (
+        len(mathlib_rev) != 40
+        or any(c not in "0123456789abcdef" for c in mathlib_rev)
+    ):
+        raise ValueError("mathlib_rev must be a lowercase 40-character Git SHA")
+    if not lean_toolchain or len(lean_toolchain) > 128:
+        raise ValueError("lean_toolchain is required")
+
+
+def _reference_kit_entry():
+    signature = (
+        Path(__file__).resolve().parents[1]
+        / "docs"
+        / "research"
+        / "short2_finite_variance_transfer.signature"
+    ).read_text(encoding="utf-8").strip()
+    return {
+        "kind": "kit",
+        "id": "short2-finite-variance-transfer",
+        "stage": "finite_variance",
+        "source_kind": "lean_checked_snapshot",
+        "summary": "Lean-checked finite variance reduction recorded in the Blue Linnik node snapshot; reference-only until its source module is indexed and importable.",
+        "symbols": ["short2_finite_variance_transfer"],
+        "checked_signature": signature,
+        "references": [
+            "L-goldbach-blue-linnik-short-two-power-variance / short2_finite_variance_transfer / node version 1"
+        ],
+    }
+
+
+def catalog_payload(report, *, revision, lean_toolchain, mathlib_rev=None, report_path=None):
+    """Export a Host-searchable snapshot; experimental entries never import."""
+    return batch_catalog_payload(
+        [(report, report_path)],
+        revision=revision,
+        lean_toolchain=lean_toolchain,
+        mathlib_rev=mathlib_rev,
+    )
+
+
+def batch_catalog_payload(reports_with_paths, *, revision, lean_toolchain, mathlib_rev=None):
+    """Export a Host-searchable multi-report snapshot; research entries never import."""
+    _validate_catalog_pins(revision, lean_toolchain, mathlib_rev)
+    entries = []
+    seen_ids = set()
+    for report, report_path in reports_with_paths:
+        entry = _build_research_entry(report, report_path=report_path)
+        if entry["id"] in seen_ids:
+            raise ValueError(f"duplicate candidate_id in batch catalog: {entry['id']}")
+        seen_ids.add(entry["id"])
+        entries.append(entry)
+    entries.append(_reference_kit_entry())
+    return {
+        "schema_version": 1,
+        "revision": revision,
+        "source_repo": "https://github.com/ProofMesh-org/ProofMesh",
+        "lean_toolchain": lean_toolchain,
+        "mathlib_rev": mathlib_rev,
+        "entries": entries,
+    }
 
 
 def main(argv=None):
@@ -401,15 +605,20 @@ def main(argv=None):
     if not 1 <= args.timeout <= 600:
         parser.error("timeout must be 1..600 seconds")
     if args.batch_dir:
-        if (args.candidate or not args.out_dir or args.out or args.catalog_out or
-                args.revision or args.lean_toolchain or args.mathlib_rev):
-            parser.error("batch mode requires --batch-dir and --out-dir only")
-        candidates = sorted(path for path in args.batch_dir.glob("*.json")
-                            if not path.name.endswith(".report.json") and path.name != "index.json")
+        if args.candidate or not args.out_dir or args.out:
+            parser.error("batch mode requires --batch-dir and --out-dir (and forbids candidate/--out)")
+        if not args.catalog_out and (args.revision or args.lean_toolchain or args.mathlib_rev):
+            parser.error("--revision/--lean-toolchain/--mathlib-rev require --catalog-out in batch mode")
+        candidates = sorted(
+            path
+            for path in args.batch_dir.glob("*.json")
+            if not path.name.endswith(".report.json") and path.name != "index.json"
+        )
         if not candidates or len(candidates) > 32:
             parser.error("batch must contain 1..32 JSON candidates")
         args.out_dir.mkdir(parents=True, exist_ok=True)
         index = []
+        batch_reports = []
         for path in candidates:
             try:
                 spec, sha = load_candidate(path)
@@ -417,14 +626,41 @@ def main(argv=None):
                     continue
                 report = run_probe(spec, sha, deadline=time.monotonic() + args.timeout)
                 verdict = report["rough_control_verdict"]
-                (args.out_dir / (path.stem + ".report.json")).write_text(
-                    json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-                index.append({"id": spec["id"], "probe_type": spec["probe_type"],
-                              "rough_control_verdict": verdict, "config_sha256": sha,
-                              "report": path.stem + ".report.json"})
+                report_file = args.out_dir / (path.stem + ".report.json")
+                report_file.write_text(
+                    json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                rel_path = (
+                    report_file
+                    if not report_file.is_absolute() and ".." not in report_file.parts
+                    else None
+                )
+                batch_reports.append((report, rel_path))
+                index.append({
+                    "id": spec["id"],
+                    "probe_type": spec["probe_type"],
+                    "rough_control_verdict": verdict,
+                    "config_sha256": sha,
+                    "report": path.stem + ".report.json",
+                })
             except (ValueError, TimeoutError) as error:
                 index.append({"file": path.name, "error": str(error)})
-        (args.out_dir / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (args.out_dir / "index.json").write_text(
+            json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        if args.catalog_out:
+            catalog = batch_catalog_payload(
+                batch_reports,
+                revision=args.revision or "",
+                lean_toolchain=args.lean_toolchain,
+                mathlib_rev=args.mathlib_rev,
+            )
+            args.catalog_out.parent.mkdir(parents=True, exist_ok=True)
+            args.catalog_out.write_text(
+                json.dumps(catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
         print(json.dumps(index, ensure_ascii=False, indent=2))
         return
     if args.candidate is None:
@@ -437,13 +673,18 @@ def main(argv=None):
     else:
         print(rendered, end="")
     if args.catalog_out:
-        catalog = catalog_payload(report, revision=args.revision or "",
-                                  lean_toolchain=args.lean_toolchain,
-                                  mathlib_rev=args.mathlib_rev,
-                                  report_path=args.out if args.out and not args.out.is_absolute() else None)
+        catalog = catalog_payload(
+            report,
+            revision=args.revision or "",
+            lean_toolchain=args.lean_toolchain,
+            mathlib_rev=args.mathlib_rev,
+            report_path=args.out if args.out and not args.out.is_absolute() else None,
+        )
         args.catalog_out.parent.mkdir(parents=True, exist_ok=True)
-        args.catalog_out.write_text(json.dumps(catalog, ensure_ascii=False, indent=2,
-                                               sort_keys=True) + "\n", encoding="utf-8")
+        args.catalog_out.write_text(
+            json.dumps(catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
 
 
 if __name__ == "__main__":

@@ -294,7 +294,7 @@ mod tests {
         let primes: Vec<u32> = (2..=30).filter(|&n| tables.is_prime(n)).collect();
         assert_eq!(primes, vec![2, 3, 5, 7, 11, 13, 17, 19, 23, 29]);
         assert_eq!(tables.smallest_prime_factor(12), 2);
-        assert_eq!(tables.smallest_prime_factor(49), 7);
+        assert_eq!(tables.smallest_prime_factor(25), 5);
         assert_eq!(tables.smallest_prime_factor(29), 29);
         assert_eq!(tables.smallest_prime_factor(1), 1);
     }

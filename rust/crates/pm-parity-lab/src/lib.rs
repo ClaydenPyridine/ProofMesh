@@ -5,8 +5,10 @@
 //! no Python, network, database, or Host coupling.
 
 pub mod calibration;
+pub mod dual_rep;
 pub mod harman_opt;
 pub mod json;
+pub mod operator_grammar;
 pub mod probes;
 pub mod provenance;
 pub mod reflected_peak;

@@ -4,6 +4,7 @@
 pub mod catalog;
 pub mod planner_tools;
 pub use planner_tools::{PlannerToolsBackend, RepositoryPlannerTools};
+pub mod promotion_gate;
 mod prover_tools;
 pub mod signatures;
 pub mod skeleton;
@@ -22,7 +23,7 @@ use crate::mcp::signatures::{
     DEFAULT_RESULTS, MAX_QUERY_BYTES,
 };
 use crate::mcp::skeleton::{check_scoped_fragment, expand_skeleton, validate_module_names};
-use crate::mcp::toolkit::ToolkitCatalog;
+use crate::mcp::toolkit::{ToolkitCatalog, ToolkitSearchFilters};
 use crate::workbench::{
     failure_summary, solvability, tags as split_paused_tags, BaseImportsOnly, ImportEvidence,
     ImportReadiness,
@@ -3145,10 +3146,20 @@ impl<R: NodeWriteRepository + McpProverRepository> McpService<R> {
             .transpose()?;
         let kind = optional_nonempty_str(args, "kind")?;
         let stage = optional_nonempty_str(args, "stage")?;
+        let filters = ToolkitSearchFilters {
+            family_id: optional_nonempty_str(args, "family_id")?.map(str::to_string),
+            parity_class: optional_nonempty_str(args, "parity_class")?.map(str::to_string),
+            shift_regime: optional_nonempty_str(args, "shift_regime")?.map(str::to_string),
+            representation_kind: optional_nonempty_str(args, "representation_kind")?
+                .map(str::to_string),
+            target_shift_regime: optional_nonempty_str(args, "target_shift_regime")?
+                .map(str::to_string),
+        };
         let only_importable = optional_bool(args, "only_importable")?.unwrap_or(false);
         let limit = optional_i64(args, "limit")?.unwrap_or(DEFAULT_RESULTS);
         let offset = optional_i64(args, "offset")?.unwrap_or(0);
         ToolkitCatalog::validate_search(query, kind, stage, limit, offset)?;
+        filters.validate()?;
         if self.config.routing.route("search_toolkit_catalog") == McpToolRoute::FallbackPython {
             return Ok(ToolkitSearchOutcome::RequiresUpstream);
         }
@@ -3206,7 +3217,7 @@ impl<R: NodeWriteRepository + McpProverRepository> McpService<R> {
             };
         self.config
             .toolkit_catalog
-            .search(
+            .search_with_filters(
                 query,
                 task_id,
                 task_scope.as_ref(),
@@ -3217,6 +3228,7 @@ impl<R: NodeWriteRepository + McpProverRepository> McpService<R> {
                 only_importable,
                 limit,
                 offset,
+                &filters,
             )
             .map(ToolkitSearchOutcome::Local)
     }

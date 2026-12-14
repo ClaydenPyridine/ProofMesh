@@ -5,11 +5,14 @@
 //! no Python, network, database, or Host coupling.
 
 pub mod calibration;
+pub mod harman_opt;
 pub mod json;
 pub mod probes;
 pub mod provenance;
+pub mod reflected_peak;
 pub mod sha256;
 pub mod sieve;
+pub mod symbolic_dict;
 
 use std::fmt;
 

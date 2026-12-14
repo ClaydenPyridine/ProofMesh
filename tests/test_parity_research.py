@@ -93,11 +93,10 @@ class ParityResearchTests(unittest.TestCase):
 
     def test_rough_control_excludes_small_factors_and_primes(self):
         spf, lam = research.arithmetic_tables(150)
-        self.assertEqual(research._rough_weight(49, spf, lam, 5), 2)
-        self.assertEqual(research._rough_weight(49, spf, lam, 7), 0)
-        self.assertEqual(research._rough_weight(25, spf, lam, 5), 0)
-        self.assertEqual(research._rough_weight(7, spf, lam, 5), 0)
-        self.assertEqual(research._rough_weight(105, spf, lam, 2), 0)
+        pairs, _ = research._reflection(150, spf, lam, [1, 2, 5, 7], {}, float("inf"))
+        self.assertEqual(pairs[2][0][1], pairs[2][1][1])
+        self.assertGreater(pairs[2][1][1], pairs[2][2][1])
+        self.assertGreater(pairs[2][2][1], pairs[2][3][1])
 
     def test_sieve_obeys_experiment_deadline(self):
         with self.assertRaises(TimeoutError):
@@ -121,6 +120,10 @@ class ParityResearchTests(unittest.TestCase):
         self.assertTrue(all(left[1] <= right[0]
                             for left, right in zip(intervals, intervals[1:])))
         self.assertLessEqual(sum(end - begin for begin, end in intervals), 10000)
+        _, small_detail = research._entropy(1000, spf, lam, 3,
+                                            {"window": 4096, "offset": 2},
+                                            deadline=float("inf"))
+        self.assertEqual(small_detail["effective_windows"][0][0], 3)
 
     def test_invalid_probe_options_are_per_file_batch_errors(self):
         original = json.loads((ROOT / "docs" / "research" /
@@ -194,6 +197,70 @@ class ParityResearchTests(unittest.TestCase):
             self.assertLess(abs(row["prime_mean"] + 1), 0.01)
             self.assertAlmostEqual(row["rough_controls"]["0.25"]["mean"], -1)
             self.assertGreater(row["global_nu_plus_mean"] - row["prime_mean"], 0.1)
+
+    def test_degenerate_roughness_and_clustered_scales_stay_negative(self):
+        spec, sha = research.load_candidate(ROOT / "docs" / "research" /
+                                            "reflection_mobius.v02.json")
+        spec["even_n"] = [100000, 200000, 500000, 1000000]
+        spec["roughness_exp"] = [0.01]
+        spec["statistic"] = "small_factor"
+        spec["small_prime_cutoff"] = 3
+        self.assertEqual(research.run_probe(spec, sha)["rough_control_verdict"],
+                         "negative_finding")
+        spec["even_n"] = [500000, 500002, 500004, 500006]
+        spec["roughness_exp"] = [0.15, 0.25]
+        spec["small_prime_cutoff"] = 50
+        self.assertEqual(research.run_probe(spec, sha)["rough_control_verdict"],
+                         "negative_finding")
+
+    def test_catalog_fields_match_rust_loader_constraints(self):
+        original = json.loads((ROOT / "docs" / "research" /
+                               "reflection_mobius.v02.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "candidate.json"
+            for change in ({"id": "bad id!"}, {"statement": "See /etc/passwd"},
+                           {"missing_inputs": [123]},
+                           {"missing_inputs": ["duplicate", "duplicate"]},
+                           {"id": research.REFERENCE_KIT_ID}):
+                candidate = original.copy()
+                candidate.update(change)
+                path.write_text(json.dumps(candidate), encoding="utf-8")
+                if change.get("id") == research.REFERENCE_KIT_ID:
+                    spec, sha = research.load_candidate(path)
+                    with self.assertRaises(ValueError):
+                        research.batch_catalog_payload(
+                            [(research.run_probe(spec, sha), None)],
+                            revision="a" * 40,
+                            lean_toolchain="leanprover/lean4:v4.36.0")
+                else:
+                    with self.assertRaises(ValueError):
+                        research.load_candidate(path)
+            with self.assertRaises(ValueError):
+                research.catalog_payload(research.run(ROOT / "docs" / "research" /
+                                                    "prime_liouville_shift.json"),
+                                         revision="a" * 40, lean_toolchain="bad!toolchain")
+
+    def test_batch_isolates_directories_and_duplicate_ids(self):
+        original = json.loads((ROOT / "docs" / "research" /
+                               "reflection_mobius.v02.json").read_text(encoding="utf-8"))
+        original["even_n"] = [100, 102, 104, 106]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "one.json").write_text(json.dumps(original), encoding="utf-8")
+            (folder / "two.json").write_text(json.dumps(original), encoding="utf-8")
+            (folder / "subdir.json").mkdir()
+            catalog = folder / "catalog.json"
+            args = ["--batch-dir", str(folder), "--out-dir", str(folder),
+                    "--catalog-out", str(catalog), "--revision", "a" * 40,
+                    "--lean-toolchain", "leanprover/lean4:v4.36.0"]
+            with contextlib.redirect_stdout(io.StringIO()):
+                research.main(args)
+            index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(sum("id" in item for item in index), 1)
+            self.assertEqual(sum("error" in item for item in index), 2)
+            with contextlib.redirect_stdout(io.StringIO()):
+                research.main(args)
+            self.assertEqual(index, json.loads((folder / "index.json").read_text()))
 
     def test_batch_catalog_export_and_cli_flag_guards(self):
         with tempfile.TemporaryDirectory() as directory:

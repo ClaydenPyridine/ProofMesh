@@ -10,6 +10,7 @@ from array import array
 import hashlib
 import json
 import math
+import re
 import time
 from pathlib import Path
 
@@ -23,6 +24,35 @@ OPTION_FIELDS = {
     "bilinear_type2": {"alpha", "beta", "m_exp"},
     "short_interval_entropy": {"window", "offset"},
 }
+REFERENCE_KIT_ID = "short2-finite-variance-transfer"
+
+
+def _contains_local_path(value):
+    if "file://" in value:
+        return True
+    if re.search(r"(?<!\S)[A-Za-z]:[/\\]\S|(?<!\S)\\\\\S+\\", value):
+        return True
+    return bool(re.search(r"(?<!\S)/(?!/|\s)(?:\S+/\S+|\S+\.(?:lean|json|md|toml|txt|yaml|yml))", value))
+
+
+def _catalog_text(value, field, limit=4096):
+    if (not isinstance(value, str) or not value.strip() or
+            len(value.encode("utf-8")) > limit or _contains_local_path(value)):
+        raise ValueError(f"invalid catalog {field}")
+
+
+def _validate_candidate_catalog_fields(spec):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", spec["id"]):
+        raise ValueError("invalid catalog id")
+    for field in ("statement", "target_task", "target_node", "deduction", "required_saving"):
+        _catalog_text(spec[field], field)
+    missing = spec["missing_inputs"]
+    if not 1 <= len(missing) <= 32:
+        raise ValueError("invalid catalog missing_inputs")
+    for item in missing:
+        _catalog_text(item, "missing_inputs", 1024)
+    if len({item.strip() for item in missing}) != len(missing):
+        raise ValueError("duplicate catalog missing_inputs")
 
 
 def _reject_json_constant(value):
@@ -68,6 +98,7 @@ def load_candidate(path):
         raise ValueError("invalid node_version")
     if not isinstance(spec["missing_inputs"], list) or not spec["missing_inputs"]:
         raise ValueError("missing_inputs must be a nonempty list")
+    _validate_candidate_catalog_fields(spec)
     values = spec["even_n"]
     if (not isinstance(values, list) or not values
             or any(type(n) is not int or n < 8 or n > MAX_N or n % 2 for n in values)
@@ -152,11 +183,6 @@ def run(path, *, deadline=None):
     }
 
 
-def _rough_weight(k, spf, lam, threshold):
-    # k=1 is excluded. Every surviving composite has even Omega and P^-(k)>z.
-    return 2 if k > 1 and spf[k] != k and spf[k] > threshold and lam[k] == 1 else 0
-
-
 def _normalize_thresholds(thresholds):
     if isinstance(thresholds, int):
         return [thresholds]
@@ -192,7 +218,7 @@ def _reflection(n, spf, lam, thresholds, spec, deadline):
             global_mass += 2.0
             global_signed += 2.0 * sign
             for idx, z in enumerate(zs):
-                if p_fac > z:
+                if p_fac > max(2, z):
                     rough_masses[idx] += 2.0
                     rough_signed[idx] += 2.0 * sign
     prime_pair = _mean_mass(prime_signed, prime_mass)
@@ -226,10 +252,14 @@ def _bilinear(n, spf, lam, thresholds, spec, deadline):
             alpha = 1 if rem == 1 else (-1 if rem == 2 else 0)
         else:
             alpha = 1
+        if alpha == 0:
+            continue
         k_lo = max(2, n // (2 * m))
         k_hi = min((n - 3) // m, n)
         for k in range(k_lo, k_hi + 1):
             shifted = n - m * k
+            if shifted % 2 == 0:
+                continue
             beta = lam[k] if beta_mode == "liouville" else 1
             sign = alpha * beta
             p_fac = spf[shifted]
@@ -241,7 +271,7 @@ def _bilinear(n, spf, lam, thresholds, spec, deadline):
                 global_mass += 2.0
                 global_signed += 2.0 * sign
                 for idx, z in enumerate(zs):
-                    if p_fac > z:
+                    if p_fac > max(2, z):
                         rough_masses[idx] += 2.0
                         rough_signed[idx] += 2.0 * sign
     prime_pair = _mean_mass(prime_signed, prime_mass)
@@ -280,7 +310,7 @@ def _entropy(n, spf, lam, thresholds, spec, deadline):
     rough_counts = [[0.0] * 4 for _ in zs]
     effective_windows = []
     last_end = 0
-    for start in starts:
+    for start in sorted(starts):
         begin = max(3, start, last_end)
         end = min(n - offset, start + h)
         if begin >= end:
@@ -288,6 +318,8 @@ def _entropy(n, spf, lam, thresholds, spec, deadline):
         effective_windows.append([begin, end])
         last_end = end
         for k in range(begin, end):
+            if k % 2 == 0:
+                continue
             if k % 16384 == 0 and time.monotonic() > deadline:
                 raise TimeoutError("research time limit exceeded")
             pattern = (lam[k + 1] == 1) * 2 + (lam[k + offset] == 1)
@@ -297,7 +329,7 @@ def _entropy(n, spf, lam, thresholds, spec, deadline):
             elif lam[k] == 1:
                 global_counts[pattern] += 2.0
                 for idx, z in enumerate(zs):
-                    if p_fac > z:
+                    if p_fac > max(2, z):
                         rough_counts[idx][pattern] += 2.0
     prime_pair = _mutual_information(prime_counts)
     global_pair = _mutual_information(global_counts)
@@ -381,19 +413,26 @@ def _validate_probe_options(probe, spec):
 
 def _triage_verdict(rows, deltas, trends):
     # A deliberately conservative finite-data triage, never a proof claim.
+    if not {0.15, 0.25}.issubset(set(deltas)):
+        return "negative_finding"
+    by_decade = {int(math.log10(row["N"])): row for row in rows}
+    if len(by_decade) < 3:
+        return "negative_finding"
+    selected = [by_decade[key] for key in sorted(by_decade)[-3:]]
     for delta in deltas:
         key = str(delta)
         slope = trends[key]
         if slope is None or slope <= -0.1:
             return "negative_finding"
-        tail = [row["rough_controls"][key] for row in rows[-3:]]
-        if any(
-            item["mass"] < 100
-            or item["difference"] is None
-            or abs(item["difference"]) <= 5 / math.sqrt(item["mass"])
-            for item in tail
-        ):
-            return "negative_finding"
+        tail = [row["rough_controls"][key] for row in selected]
+        for row, item in zip(selected, tail):
+            prime_count_floor = row["prime_mass"] / math.log(row["N"])
+            rough_count = item["mass"] / 2
+            if (prime_count_floor < 100 or rough_count < 100 or
+                    item["difference"] is None or
+                    abs(item["difference"]) <=
+                    5 * math.sqrt(1 / prime_count_floor + 1 / rough_count)):
+                return "negative_finding"
         if len({item["difference"] > 0 for item in tail}) != 1:
             return "negative_finding"
     return "candidate_positive"
@@ -488,7 +527,7 @@ def run_probe(spec, sha, *, deadline=None):
         "trend_loglog_slope": trends,
         "rows": rows,
         "residue_mod_6_groups": groups,
-        "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only",
+        "scoring_rule": "requires roughness 0.15 and 0.25; last three decade bins have same-sign difference >5*sqrt(1/prime_count_floor+1/rough_count), counts>=100, loglog slope>-0.1; finite triage only",
     }
 
 
@@ -526,14 +565,17 @@ def _build_research_entry(report, *, report_path=None):
 
 
 def _validate_catalog_pins(revision, lean_toolchain, mathlib_rev):
-    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+    if not isinstance(revision, str) or len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
         raise ValueError("revision must be a lowercase 40-character Git SHA")
     if mathlib_rev is not None and (
+        not isinstance(mathlib_rev, str)
+        or
         len(mathlib_rev) != 40
         or any(c not in "0123456789abcdef" for c in mathlib_rev)
     ):
         raise ValueError("mathlib_rev must be a lowercase 40-character Git SHA")
-    if not lean_toolchain or len(lean_toolchain) > 128:
+    if (not isinstance(lean_toolchain, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/+ -]{0,127}", lean_toolchain)):
         raise ValueError("lean_toolchain is required")
 
 
@@ -546,7 +588,7 @@ def _reference_kit_entry():
     ).read_text(encoding="utf-8").strip()
     return {
         "kind": "kit",
-        "id": "short2-finite-variance-transfer",
+        "id": REFERENCE_KIT_ID,
         "stage": "finite_variance",
         "source_kind": "lean_checked_snapshot",
         "summary": "Lean-checked finite variance reduction recorded in the Blue Linnik node snapshot; reference-only until its source module is indexed and importable.",
@@ -572,7 +614,7 @@ def batch_catalog_payload(reports_with_paths, *, revision, lean_toolchain, mathl
     """Export a Host-searchable multi-report snapshot; research entries never import."""
     _validate_catalog_pins(revision, lean_toolchain, mathlib_rev)
     entries = []
-    seen_ids = set()
+    seen_ids = {REFERENCE_KIT_ID}
     for report, report_path in reports_with_paths:
         entry = _build_research_entry(report, report_path=report_path)
         if entry["id"] in seen_ids:
@@ -604,26 +646,32 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 600:
         parser.error("timeout must be 1..600 seconds")
+    if args.catalog_out:
+        _validate_catalog_pins(args.revision, args.lean_toolchain, args.mathlib_rev)
+    elif args.revision or args.lean_toolchain or args.mathlib_rev:
+        parser.error("catalog pins require --catalog-out")
     if args.batch_dir:
         if args.candidate or not args.out_dir or args.out:
             parser.error("batch mode requires --batch-dir and --out-dir (and forbids candidate/--out)")
-        if not args.catalog_out and (args.revision or args.lean_toolchain or args.mathlib_rev):
-            parser.error("--revision/--lean-toolchain/--mathlib-rev require --catalog-out in batch mode")
         candidates = sorted(
             path
             for path in args.batch_dir.glob("*.json")
             if not path.name.endswith(".report.json") and path.name != "index.json"
+            and (not args.catalog_out or path.resolve() != args.catalog_out.resolve())
         )
         if not candidates or len(candidates) > 32:
             parser.error("batch must contain 1..32 JSON candidates")
         args.out_dir.mkdir(parents=True, exist_ok=True)
         index = []
         batch_reports = []
+        seen_ids = {REFERENCE_KIT_ID}
         for path in candidates:
             try:
                 spec, sha = load_candidate(path)
                 if spec["schema_version"] == 1:
                     continue
+                if spec["id"] in seen_ids:
+                    raise ValueError("duplicate candidate_id in batch catalog")
                 report = run_probe(spec, sha, deadline=time.monotonic() + args.timeout)
                 verdict = report["rough_control_verdict"]
                 report_file = args.out_dir / (path.stem + ".report.json")
@@ -637,6 +685,7 @@ def main(argv=None):
                     else None
                 )
                 batch_reports.append((report, rel_path))
+                seen_ids.add(spec["id"])
                 index.append({
                     "id": spec["id"],
                     "probe_type": spec["probe_type"],
@@ -644,7 +693,7 @@ def main(argv=None):
                     "config_sha256": sha,
                     "report": path.stem + ".report.json",
                 })
-            except (ValueError, TimeoutError) as error:
+            except (ValueError, TimeoutError, OSError) as error:
                 index.append({"file": path.name, "error": str(error)})
         (args.out_dir / "index.json").write_text(
             json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

@@ -65,9 +65,11 @@ support-conditioned diagnostics. The log-log slope in each report is a fit of
 `log(abs(prime-control difference))` against `log(log N)`; it is not an
 asymptotic theorem.
 
-The conservative `candidate_positive` triage requires all rough controls to
-have mass at least 100 and same-sign separations greater than
-`5/sqrt(rough mass)` on the last three scales, with fitted slope above -0.1.
+The conservative `candidate_positive` triage requires roughness exponents
+0.15 and 0.25, three distinct decade bins, and prime and rough support
+counts of at least 100 in the final three bins. Same-sign separation must
+exceed `5*sqrt(1/prime_count_floor + 1/rough_count)` at each selected bin,
+with fitted slope above -0.1.
 Every other result is `negative_finding`. This heuristic does not compute a
 rigorous variance, confidence interval, or multiple-testing correction, so
 even a positive result remains numerical and requires independent analysis.
@@ -79,7 +81,7 @@ The committed baseline reports at `N <= 10^6` are all negative findings:
 | Plugin | Prime statistic at `N=10^6` | Rough `delta=.25` | Verdict |
 | --- | ---: | ---: | --- |
 | `reflection_mobius` | -0.003215 | 0.003608 | `negative_finding` |
-| `bilinear_type2` | 0.000778 | -0.004259 | `negative_finding` |
+| `bilinear_type2` | 0.001363 | -0.007414 | `negative_finding` |
 | `short_interval_entropy` | 0.001498 bits | 0.000413 bits | `negative_finding` |
 
 The corresponding reports and configuration hashes are in the checked-in

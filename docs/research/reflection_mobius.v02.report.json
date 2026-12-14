@@ -242,7 +242,7 @@
     }
   ],
   "schema_version": 2,
-  "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only",
+  "scoring_rule": "requires roughness 0.15 and 0.25; last three decade bins have same-sign difference >5*sqrt(1/prime_count_floor+1/rough_count), counts>=100, loglog slope>-0.1; finite triage only",
   "statement": "Finite reflection_mobius diagnostic against prime, global 1+lambda, and rough even-Omega composite controls.",
   "target_node": "short2_simultaneous_peaks",
   "target_task": "L-goldbach-blue-linnik-short-two-power-variance",

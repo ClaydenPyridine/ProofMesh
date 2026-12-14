@@ -42,8 +42,8 @@
           5901
         ]
       },
-      "global_nu_plus_mass": 7430.0,
-      "global_nu_plus_mean": 0.00019488003762619787,
+      "global_nu_plus_mass": 3664.0,
+      "global_nu_plus_mean": 9.218172563481807e-06,
       "prime_mass": 7462.388626177011,
       "prime_mean": 0.001540016052037841,
       "rough_controls": {
@@ -87,8 +87,8 @@
           95901
         ]
       },
-      "global_nu_plus_mass": 12376.0,
-      "global_nu_plus_mean": 1.5158836615907119e-05,
+      "global_nu_plus_mass": 6198.0,
+      "global_nu_plus_mean": 8.414511378178986e-05,
       "prime_mass": 12176.517093179718,
       "prime_mean": 0.00207692175738821,
       "rough_controls": {
@@ -132,8 +132,8 @@
           495901
         ]
       },
-      "global_nu_plus_mass": 12310.0,
-      "global_nu_plus_mean": 0.00011913217604024844,
+      "global_nu_plus_mass": 6228.0,
+      "global_nu_plus_mean": 6.930795606278819e-06,
       "prime_mass": 12247.146281674846,
       "prime_mean": 0.0016813376215776797,
       "rough_controls": {
@@ -177,8 +177,8 @@
           995901
         ]
       },
-      "global_nu_plus_mass": 12142.0,
-      "global_nu_plus_mean": 5.089977106792921e-05,
+      "global_nu_plus_mass": 6026.0,
+      "global_nu_plus_mean": 1.3571936269132084e-05,
       "prime_mass": 12175.272212341355,
       "prime_mean": 0.0014980092416471379,
       "rough_controls": {
@@ -198,7 +198,7 @@
     }
   ],
   "schema_version": 2,
-  "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only",
+  "scoring_rule": "requires roughness 0.15 and 0.25; last three decade bins have same-sign difference >5*sqrt(1/prime_count_floor+1/rough_count), counts>=100, loglog slope>-0.1; finite triage only",
   "statement": "Finite short_interval_entropy diagnostic against prime, global 1+lambda, and rough even-Omega composite controls.",
   "target_node": "short2_simultaneous_peaks",
   "target_task": "L-goldbach-blue-linnik-short-two-power-variance",

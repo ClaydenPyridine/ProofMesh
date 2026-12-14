@@ -26,21 +26,21 @@
         "n_window": "N/(2m)<=k<=(N-3)/m",
         "target": "shifted r = N - m*k >= 3"
       },
-      "global_nu_plus_mass": 3578.0,
-      "global_nu_plus_mean": -0.0022358859698155395,
-      "prime_mass": 1590.7895342791421,
-      "prime_mean": -0.03960873454152993,
+      "global_nu_plus_mass": 628.0,
+      "global_nu_plus_mean": 0.01910828025477707,
+      "prime_mass": 907.7809419777415,
+      "prime_mean": -0.06941009384646406,
       "rough_controls": {
         "0.15": {
-          "difference": -0.05685011385187476,
-          "mass": 696.0,
-          "mean": 0.017241379310344827,
+          "difference": -0.09941009384646406,
+          "mass": 400.0,
+          "mean": 0.03,
           "z": 3
         },
         "0.25": {
-          "difference": -0.05974296272944939,
-          "mass": 298.0,
-          "mean": 0.020134228187919462,
+          "difference": -0.10555467215971706,
+          "mass": 166.0,
+          "mean": 0.03614457831325301,
           "z": 10
         }
       }
@@ -55,21 +55,21 @@
         "n_window": "N/(2m)<=k<=(N-3)/m",
         "target": "shifted r = N - m*k >= 3"
       },
-      "global_nu_plus_mass": 35342.0,
-      "global_nu_plus_mean": 0.0014713372191726558,
-      "prime_mass": 17547.73316012797,
-      "prime_mean": -0.01426745145285418,
+      "global_nu_plus_mass": 5500.0,
+      "global_nu_plus_mean": 0.002909090909090909,
+      "prime_mass": 9659.985155414877,
+      "prime_mean": -0.025917372225921678,
       "rough_controls": {
         "0.15": {
-          "difference": -0.0062937178693644995,
-          "mass": 4264.0,
-          "mean": -0.00797373358348968,
+          "difference": -0.011224200229378894,
+          "mass": 2314.0,
+          "mean": -0.014693171996542784,
           "z": 5
         },
         "0.25": {
-          "difference": -0.018158502036511766,
-          "mass": 2570.0,
-          "mean": 0.0038910505836575876,
+          "difference": -0.033132379440928894,
+          "mass": 1386.0,
+          "mean": 0.007215007215007215,
           "z": 17
         }
       }
@@ -84,21 +84,21 @@
         "n_window": "N/(2m)<=k<=(N-3)/m",
         "target": "shifted r = N - m*k >= 3"
       },
-      "global_nu_plus_mass": 173612.0,
-      "global_nu_plus_mean": 0.0004723175817339815,
-      "prime_mass": 85584.44717839174,
-      "prime_mean": -0.00967473962072831,
+      "global_nu_plus_mass": 28126.0,
+      "global_nu_plus_mean": 0.0014932802389248383,
+      "prime_mass": 48663.561106541645,
+      "prime_mean": -0.01701493321095258,
       "rough_controls": {
         "0.15": {
-          "difference": -0.016402433455513794,
-          "mass": 18134.0,
-          "mean": 0.006727693834785485,
+          "difference": -0.028779639093305522,
+          "mass": 10370.0,
+          "mean": 0.011764705882352941,
           "z": 7
         },
         "0.25": {
-          "difference": -0.013352439386692871,
-          "mass": 11964.0,
-          "mean": 0.0036776997659645604,
+          "difference": -0.023447681748964277,
+          "mass": 6840.0,
+          "mean": 0.006432748538011696,
           "z": 26
         }
       }
@@ -113,33 +113,33 @@
         "n_window": "N/(2m)<=k<=(N-3)/m",
         "target": "shifted r = N - m*k >= 3"
       },
-      "global_nu_plus_mass": 347810.0,
-      "global_nu_plus_mean": 0.0017250797849400535,
-      "prime_mass": 170388.760851355,
-      "prime_mean": 0.0007784928591048536,
+      "global_nu_plus_mass": 58698.0,
+      "global_nu_plus_mean": 0.007189342055947392,
+      "prime_mass": 97313.01340401729,
+      "prime_mean": 0.0013630903920711244,
       "rough_controls": {
         "0.15": {
-          "difference": 0.0043501147001135665,
-          "mass": 36958.0,
-          "mean": -0.0035716218410087124,
+          "difference": 0.007665611400474486,
+          "mass": 20944.0,
+          "mean": -0.0063025210084033615,
           "z": 7
         },
         "0.25": {
-          "difference": 0.00503758780142961,
-          "mass": 22540.0,
-          "mean": -0.004259094942324756,
+          "difference": 0.008777362866584563,
+          "mass": 12948.0,
+          "mean": -0.0074142724745134385,
           "z": 31
         }
       }
     }
   ],
   "schema_version": 2,
-  "scoring_rule": "all rough controls: last three scales have the same sign, each >5/sqrt(rough mass), mass>=100, loglog separation slope>-0.1; finite triage only",
+  "scoring_rule": "requires roughness 0.15 and 0.25; last three decade bins have same-sign difference >5*sqrt(1/prime_count_floor+1/rough_count), counts>=100, loglog slope>-0.1; finite triage only",
   "statement": "Finite bilinear_type2 diagnostic against prime, global 1+lambda, and rough even-Omega composite controls.",
   "target_node": "short2_simultaneous_peaks",
   "target_task": "L-goldbach-blue-linnik-short-two-power-variance",
   "trend_loglog_slope": {
-    "0.15": -5.05347187961829,
-    "0.25": -5.408922424428527
+    "0.15": -5.041678333955613,
+    "0.25": -5.445731867462857
   }
 }

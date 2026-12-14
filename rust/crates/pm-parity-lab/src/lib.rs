@@ -7,7 +7,9 @@
 pub mod calibration;
 pub mod dual_rep;
 pub mod harman_opt;
+pub mod ineq_tracker;
 pub mod json;
+pub mod loop_runner;
 pub mod operator_grammar;
 pub mod probes;
 pub mod provenance;

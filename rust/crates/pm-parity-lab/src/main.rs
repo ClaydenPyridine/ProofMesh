@@ -6,6 +6,7 @@
 
 use pm_parity_lab::calibration::{validate_split_config, FrozenHoldout};
 use pm_parity_lab::json::Json;
+use pm_parity_lab::loop_runner::{run_loop, LoopRequest};
 use pm_parity_lab::probes::{
     batch_catalog_payload, load_candidate_file, run_probe_with_source, validate_probe_bounds,
     MIN_PROBE_EVEN_N, REFERENCE_KIT_ID,
@@ -29,6 +30,7 @@ USAGE:
   pm-parity-lab run <candidate.json> [FLAGS]
   pm-parity-lab --batch-dir <DIR> --out-dir <DIR> [FLAGS]
   pm-parity-lab bench [--n <LIMIT>] [--max-n <LIMIT>] [--timeout-secs <SECS>]
+  pm-parity-lab run-loop [--profile <reflection|success>] [--rounds <N>] [--budget <N>]
 
 FLAGS:
   --out <FILE>             write deterministic JSON report
@@ -475,6 +477,91 @@ fn run_bench(args: &[String]) -> LabResult<()> {
     Ok(())
 }
 
+fn run_loop_cli(args: &[String]) -> LabResult<()> {
+    let mut profile = "reflection".to_string();
+    let mut rounds: Option<usize> = None;
+    let mut budget: Option<usize> = None;
+    let mut max_depth: Option<usize> = None;
+    let mut dual_target: Option<String> = None;
+    let mut scan_n: Option<u32> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let mut value = || -> LabResult<String> {
+            index += 1;
+            args.get(index)
+                .cloned()
+                .ok_or_else(|| LabError::Invalid(format!("{flag} requires a value")))
+        };
+        match flag {
+            "--profile" => profile = value()?,
+            "--rounds" => {
+                let raw = value()?;
+                rounds =
+                    Some(raw.parse::<usize>().map_err(|_| {
+                        LabError::Invalid(format!("rounds must be an integer: {raw}"))
+                    })?);
+            }
+            "--budget" => {
+                let raw = value()?;
+                budget =
+                    Some(raw.parse::<usize>().map_err(|_| {
+                        LabError::Invalid(format!("budget must be an integer: {raw}"))
+                    })?);
+            }
+            "--max-depth" => {
+                let raw = value()?;
+                max_depth = Some(raw.parse::<usize>().map_err(|_| {
+                    LabError::Invalid(format!("max-depth must be an integer: {raw}"))
+                })?);
+            }
+            "--dual-target" => dual_target = Some(value()?),
+            "--scan-n" => {
+                let raw = value()?;
+                scan_n =
+                    Some(raw.parse::<u32>().map_err(|_| {
+                        LabError::Invalid(format!("scan-n must be an integer: {raw}"))
+                    })?);
+            }
+            "--out" => out = Some(PathBuf::from(value()?)),
+            other => return Err(LabError::Invalid(format!("unknown run-loop flag {other}"))),
+        }
+        index += 1;
+    }
+    let mut request = match profile.as_str() {
+        "reflection" => LoopRequest::reflection_default(),
+        "success" => LoopRequest::success_default(),
+        other => {
+            return Err(LabError::Invalid(format!(
+                "profile must be reflection or success, got {other}"
+            )))
+        }
+    };
+    if let Some(rounds) = rounds {
+        request.rounds = rounds;
+    }
+    if let Some(budget) = budget {
+        request.budget = budget;
+    }
+    if let Some(max_depth) = max_depth {
+        request.max_depth = max_depth;
+    }
+    if let Some(dual_target) = dual_target {
+        request.dual_target_domain = dual_target;
+    }
+    if let Some(scan_n) = scan_n {
+        request.scan_n = scan_n;
+    }
+    let report = run_loop(&request)?;
+    let rendered = report.to_json().to_pretty_sorted_string();
+    match out {
+        Some(path) => write_text_file(&path, &(rendered + "\n"))?,
+        None => println!("{rendered}"),
+    }
+    Ok(())
+}
+
 fn run() -> LabResult<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
@@ -483,6 +570,7 @@ fn run() -> LabResult<()> {
     }
     match args[0].as_str() {
         "bench" => return run_bench(&args[1..]),
+        "run-loop" => return run_loop_cli(&args[1..]),
         "run" => {
             let options = parse_options(&args[1..])?;
             if options.batch_dir.is_some() {

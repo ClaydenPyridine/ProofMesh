@@ -468,7 +468,7 @@ fn explore(
                     blocked,
                     *rule,
                     format!(
-                        "current theta {} exceeds the applicable theta bound {}; this route stalls at the distribution level",
+                        "current theta {} exceeds the applicable bound; theta = {} is not enough for this route",
                         current.theta, maximum
                     ),
                 );

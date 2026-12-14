@@ -819,7 +819,7 @@ mod tests {
         let mut isolated = valid_candidate();
         isolated.family_id = "parity725-family-c".to_string();
         isolated.missing_inputs.push(MissingInputSpec {
-            text: "isolated R2 hypothesis kept separate from the final claim".to_string(),
+            text: "R2".to_string(),
             tier: ReachabilityTier::R2OpenOrUnprovedConjecture,
             isolated: true,
         });

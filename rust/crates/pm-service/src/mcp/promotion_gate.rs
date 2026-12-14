@@ -624,10 +624,9 @@ pub fn evaluate_promotion_candidate(
     }
     let mut query = RouteBarrierQuery {
         query: format!(
-            "{} {} {} {}",
+            "{} {} {}",
             candidate.candidate_id,
             candidate.route_description.as_deref().unwrap_or(""),
-            candidate.representation_kind.as_deref().unwrap_or(""),
             candidate.lean_reduction_skeleton.as_deref().unwrap_or("")
         ),
         family_id: if candidate.family_id.is_empty() {

@@ -347,7 +347,9 @@ pub fn generate_lean_stub(covers: &[Cover]) -> String {
     }
     lines.push("end Parity725".to_string());
     lines.push(String::new());
-    lines.join("\n")
+    // The #725 pilot file was produced on Windows and is hashed byte-for-byte
+    // with CRLF line endings (`8cae31bc...`); preserve those bytes here.
+    lines.join("\r\n")
 }
 
 fn signed_terms_json(cover: &Cover) -> Json {
@@ -485,7 +487,8 @@ mod tests {
         let covers = search_covers(&terms);
         let stub = generate_lean_stub(&covers);
         let expected = fixture("Covers.lean").replace("\r\n", "\n");
-        assert_eq!(stub, expected);
+        assert_eq!(stub.replace("\r\n", "\n"), expected);
+        assert!(stub.contains("\r\n"));
         let digest = sha256_hex(stub.as_bytes());
         assert_eq!(
             digest,

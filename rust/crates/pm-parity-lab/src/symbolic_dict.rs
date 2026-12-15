@@ -232,7 +232,12 @@ fn dot_integer(left: &[i64], right: &[i64]) -> LabResult<i64> {
     }
     let mut total: i128 = 0;
     for (a, b) in left.iter().zip(right) {
-        total += i128::from(*a) * i128::from(*b);
+        let product = i128::from(*a)
+            .checked_mul(i128::from(*b))
+            .ok_or_else(|| LabError::Invalid("integer certificate dot product overflow".into()))?;
+        total = total
+            .checked_add(product)
+            .ok_or_else(|| LabError::Invalid("integer certificate dot product overflow".into()))?;
         if total > i128::from(i64::MAX) || total < i128::from(i64::MIN) {
             return Err(LabError::Invalid(
                 "integer certificate dot product overflow".into(),

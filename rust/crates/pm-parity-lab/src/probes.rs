@@ -1275,11 +1275,6 @@ pub fn build_research_entry(report: &Json, report_path: Option<&Path>) -> LabRes
         .or_else(|| report.get("candidate_sha256").and_then(Json::as_str))
         .ok_or_else(|| LabError::Invalid("report missing config_sha256".into()))?;
     validate_sha256_hex("config_sha256", config_digest)?;
-    let source_digest = report
-        .get("source_sha256")
-        .and_then(Json::as_str)
-        .ok_or_else(|| LabError::Invalid("report missing source_sha256".into()))?;
-    validate_sha256_hex("source_sha256", source_digest)?;
     let missing_inputs = report
         .get("missing_inputs")
         .and_then(Json::as_array)
@@ -1313,7 +1308,6 @@ pub fn build_research_entry(report: &Json, report_path: Option<&Path>) -> LabRes
         ("missing_inputs", Json::Array(missing_inputs)),
         ("report_sha256", Json::String(report_digest.to_string())),
         ("config_sha256", Json::String(config_digest.to_string())),
-        ("source_sha256", Json::String(source_digest.to_string())),
         (
             "tags",
             Json::Array(
@@ -1323,7 +1317,6 @@ pub fn build_research_entry(report: &Json, report_path: Option<&Path>) -> LabRes
                     .collect(),
             ),
         ),
-        ("reuse_mode", Json::String("research_reference".to_string())),
     ]);
     if let Some(probe_type) = report.get("probe_type").and_then(Json::as_str) {
         entry.set("probe_type", Json::String(probe_type.to_string()));
@@ -1771,10 +1764,8 @@ mod tests {
                 entry.get("config_sha256").and_then(Json::as_str),
                 report.get("config_sha256").and_then(Json::as_str)
             );
-            assert_eq!(
-                entry.get("reuse_mode").and_then(Json::as_str),
-                Some("research_reference")
-            );
+            assert!(entry.get("reuse_mode").is_none());
+            assert!(entry.get("source_sha256").is_none());
             assert!(entry.get("import").is_none());
             assert!(
                 entry

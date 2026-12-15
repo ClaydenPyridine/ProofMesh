@@ -43,6 +43,7 @@ FLAGS:
   --split <explore|holdout>  data split (default explore)
   --frozen-configs <FILE>  holdout allow-list of frozen config_sha256 lines
   --source <FILE>          optional source artifact hashed as source_sha256
+  --reference-signature <FILE>  override the reference kit signature file
   --help                    print this help
 ";
 
@@ -61,6 +62,7 @@ struct CliOptions {
     split: DataSplit,
     frozen_configs: Option<PathBuf>,
     source: Option<PathBuf>,
+    reference_signature: Option<PathBuf>,
 }
 
 impl Default for CliOptions {
@@ -79,6 +81,7 @@ impl Default for CliOptions {
             split: DataSplit::Explore,
             frozen_configs: None,
             source: None,
+            reference_signature: None,
         }
     }
 }
@@ -119,6 +122,9 @@ fn parse_options(args: &[String]) -> LabResult<CliOptions> {
                 options.frozen_configs = Some(PathBuf::from(next_value(argument)?))
             }
             "--source" => options.source = Some(PathBuf::from(next_value(argument)?)),
+            "--reference-signature" => {
+                options.reference_signature = Some(PathBuf::from(next_value(argument)?))
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);
@@ -225,14 +231,55 @@ fn write_text_file(path: &Path, text: &str) -> LabResult<()> {
     Ok(())
 }
 
-fn read_reference_signature() -> LabResult<String> {
-    let path = Path::new("docs/research/short2_finite_variance_transfer.signature");
-    fs::read_to_string(path).map_err(|error| {
+fn read_reference_signature(options: &CliOptions) -> LabResult<String> {
+    let relative = Path::new("docs/research/short2_finite_variance_transfer.signature");
+    let path = if let Some(path) = &options.reference_signature {
+        path.clone()
+    } else {
+        let mut candidates = Vec::new();
+        if let Ok(mut dir) = std::env::current_dir() {
+            loop {
+                let candidate = dir.join(relative);
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                    break;
+                }
+                if !dir.pop() {
+                    break;
+                }
+            }
+        }
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for ancestor in manifest.ancestors() {
+            let candidate = ancestor.join(relative);
+            if candidate.is_file() {
+                candidates.push(candidate);
+                break;
+            }
+        }
+        candidates.into_iter().next().ok_or_else(|| {
+            LabError::Io(
+                "reference kit signature not found relative to the working directory; pass --reference-signature".into(),
+            )
+        })?
+    };
+    fs::read_to_string(&path).map_err(|error| {
         LabError::Io(format!(
             "reference kit signature {}: {error}",
             path.display()
         ))
     })
+}
+
+fn legacy_schema_version(path: &Path) -> Option<i64> {
+    let text = fs::read_to_string(path).ok()?;
+    let value = Json::parse(&text).ok()?;
+    let schema = value.get("schema_version").and_then(Json::as_i64)?;
+    if schema == 1 {
+        Some(schema)
+    } else {
+        None
+    }
 }
 
 fn report_relative_out_path(out_dir: &Path, stem: &str) -> PathBuf {
@@ -296,6 +343,18 @@ fn run_batch(options: &CliOptions) -> LabResult<()> {
             .file_name()
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if let Some(schema_version) = legacy_schema_version(&path) {
+            index.push(Json::object(vec![
+                ("file", Json::String(file_name)),
+                ("skipped", Json::Bool(true)),
+                ("schema_version", Json::Int(schema_version)),
+                (
+                    "reason",
+                    Json::String("legacy_schema_version_1".to_string()),
+                ),
+            ]));
+            continue;
+        }
         let outcome = (|| -> LabResult<Json> {
             let spec = load_candidate_file(&path)?;
             validate_probe_bounds(&spec, options.max_n)?;
@@ -358,7 +417,7 @@ fn run_batch(options: &CliOptions) -> LabResult<()> {
         &(Json::Array(index.clone()).to_pretty_sorted_string() + "\n"),
     )?;
     if let Some(catalog_out) = &options.catalog_out {
-        let signature = read_reference_signature()?;
+        let signature = read_reference_signature(options)?;
         let report_refs: Vec<(&Json, Option<&Path>)> = batch_reports
             .iter()
             .map(|(report, path)| (report, path.as_deref()))
@@ -395,7 +454,7 @@ fn run_single(options: &CliOptions) -> LabResult<()> {
         None => print!("{rendered}"),
     }
     if let Some(catalog_out) = &options.catalog_out {
-        let signature = read_reference_signature()?;
+        let signature = read_reference_signature(options)?;
         let report_path = options.out.as_deref().filter(|path| {
             !path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir))
         });

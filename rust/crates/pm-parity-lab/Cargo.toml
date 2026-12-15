@@ -14,3 +14,4 @@ name = "pm-parity-lab"
 path = "src/main.rs"
 
 [dependencies]
+pm-barrier-ledger.workspace = true

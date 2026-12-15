@@ -16,15 +16,36 @@ use crate::symbolic_dict::{
     build_dictionary, separator_vector, target_vector, verify_separator, DictTerm, TermKind,
 };
 use crate::{LabError, LabResult};
-use std::collections::BTreeSet;
+use pm_barrier_ledger::{
+    check_route_barriers, load_failure_ledger, BarrierHit, FailureLedgerSnapshot, RouteBarrierQuery,
+};
 
 const EMBEDDED_DUAL_FIXTURE: &str = include_str!("../tests/fixtures/lichtman_2612_01398v1.json");
-const EMBEDDED_LEDGER: &str =
-    include_str!("../tests/fixtures/goldbach_frontier_ledger_snapshot.json");
-/// CRLF-normalised SHA-256 of the ledger snapshot shared with #729.
-/// Update both snapshots together if the pinned ledger ever changes.
-const LEDGER_SNAPSHOT_SHA256: &str =
-    "f76f4d8c61116db5c91908e96638cf31bb3052b11461dcf8a200a432b492342c";
+
+/// Shared failure-ledger hit type (single source of truth: `pm-barrier-ledger`).
+pub type LedgerHit = BarrierHit;
+
+/// Maximum number of ledger hits echoed per loop round (the loop keeps its
+/// historical 16-hit cap while the matcher itself lives in `pm-barrier-ledger`).
+const LOOP_MAX_LEDGER_HITS: usize = 16;
+
+fn ledger_hit_to_json(hit: &LedgerHit) -> Json {
+    Json::object(vec![
+        ("id", Json::String(hit.id.clone())),
+        ("name", Json::String(hit.name.clone())),
+        ("status", Json::String(hit.status.clone())),
+        ("severity", Json::String(hit.severity.clone())),
+        (
+            "matched_terms",
+            Json::Array(
+                hit.matched_terms
+                    .iter()
+                    .map(|term| Json::String(term.clone()))
+                    .collect(),
+            ),
+        ),
+    ])
+}
 
 #[derive(Clone, Debug)]
 pub struct DictionaryRequirement {
@@ -196,369 +217,30 @@ impl LoopRequest {
     }
 }
 
-#[derive(Clone, Debug)]
-struct LedgerEntry {
-    id: String,
-    name: String,
-    track: String,
-    status: String,
-    keywords: String,
+fn load_ledger() -> LabResult<&'static FailureLedgerSnapshot> {
+    load_failure_ledger().map_err(LabError::Invalid)
 }
 
-#[derive(Clone, Debug)]
-struct LedgerSnapshot {
-    entry_count: usize,
-    entries: Vec<LedgerEntry>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LedgerHit {
-    pub id: String,
-    pub name: String,
-    pub status: String,
-    pub severity: String,
-    pub matched_terms: Vec<String>,
-}
-
-impl LedgerHit {
-    fn to_json(&self) -> Json {
-        Json::object(vec![
-            ("id", Json::String(self.id.clone())),
-            ("name", Json::String(self.name.clone())),
-            ("status", Json::String(self.status.clone())),
-            ("severity", Json::String(self.severity.clone())),
-            (
-                "matched_terms",
-                Json::Array(
-                    self.matched_terms
-                        .iter()
-                        .map(|term| Json::String(term.clone()))
-                        .collect(),
-                ),
-            ),
-        ])
-    }
-}
-
-fn load_ledger() -> LabResult<LedgerSnapshot> {
-    let snapshot_digest = crate::sha256::sha256_normalized_hex(EMBEDDED_LEDGER.as_bytes());
-    if snapshot_digest != LEDGER_SNAPSHOT_SHA256 {
-        return Err(LabError::Invalid(format!(
-            "embedded ledger snapshot digest mismatch: {snapshot_digest}"
-        )));
-    }
-    let value = Json::parse(EMBEDDED_LEDGER).map_err(LabError::Invalid)?;
-    let entries_json = value
-        .get("entries")
-        .and_then(Json::as_array)
-        .ok_or_else(|| LabError::Invalid("embedded ledger has no entries".into()))?;
-    let mut entries = Vec::new();
-    for item in entries_json {
-        let id = item
-            .get("id")
-            .and_then(Json::as_str)
-            .ok_or_else(|| LabError::Invalid("ledger entry missing id".into()))?
-            .to_string();
-        let name = item
-            .get("name")
-            .and_then(Json::as_str)
-            .unwrap_or("")
-            .to_string();
-        let track = item
-            .get("track")
-            .and_then(Json::as_str)
-            .unwrap_or("")
-            .to_string();
-        let status = item
-            .get("status")
-            .and_then(Json::as_str)
-            .unwrap_or("")
-            .to_string();
-        let keywords = item
-            .get("keywords")
-            .and_then(Json::as_str)
-            .unwrap_or("")
-            .to_string();
-        entries.push(LedgerEntry {
-            id,
-            name,
-            track,
-            status,
-            keywords,
-        });
-    }
-    Ok(LedgerSnapshot {
-        entry_count: entries.len(),
-        entries,
-    })
-}
-
-fn stopword(token: &str) -> bool {
-    matches!(
-        token,
-        "the"
-            | "and"
-            | "for"
-            | "with"
-            | "from"
-            | "that"
-            | "this"
-            | "all"
-            | "are"
-            | "was"
-            | "not"
-            | "but"
-            | "can"
-            | "into"
-            | "their"
-            | "its"
-            | "has"
-            | "have"
-            | "will"
-            | "would"
-            | "over"
-            | "only"
-            | "more"
-            | "than"
-            | "when"
-            | "then"
-            | "also"
-            | "any"
-            | "every"
-            | "one"
-            | "two"
-            | "three"
-            | "four"
-            | "use"
-            | "using"
-            | "via"
-            | "per"
-            | "such"
-            | "may"
-            | "must"
-            | "should"
-            | "could"
-            | "does"
-            | "is"
-            | "of"
-            | "to"
-            | "in"
-            | "on"
-            | "as"
-            | "at"
-            | "by"
-            | "or"
-            | "if"
-            | "it"
-            | "be"
-            | "an"
-            | "a"
-            | "theorem"
-            | "bound"
-            | "bounds"
-            | "identity"
-            | "trivial"
-            | "classical"
-            | "explicit"
-            | "constant"
-            | "constants"
-            | "family"
-            | "candidate"
-            | "true"
-            | "reduction"
-            | "even"
-            | "large"
-            | "sufficiently"
-            | "small"
-            | "lemma"
-            | "lemmas"
-            | "grid"
-            | "rectangular"
-            | "finite"
-            | "combinatorial"
-            | "combinatoric"
-    )
-}
-
-fn tokenize_text(text: &str, filter_stopwords: bool) -> BTreeSet<String> {
-    let mut tokens = BTreeSet::new();
-    let mut current = String::new();
-    for character in text.chars() {
-        if character.is_ascii_alphanumeric() {
-            current.push(character.to_ascii_lowercase());
-        } else if !current.is_empty() {
-            if current.len() >= 3 && (!filter_stopwords || !stopword(&current)) {
-                tokens.insert(current.clone());
-            }
-            current.clear();
-        }
-    }
-    if current.len() >= 3 && (!filter_stopwords || !stopword(&current)) {
-        tokens.insert(current);
-    }
-    tokens
-}
-
-fn tokenize(text: &str) -> BTreeSet<String> {
-    tokenize_text(text, true)
-}
-
-fn extract_barrier_ids(text: &str) -> BTreeSet<String> {
-    let bytes = text.as_bytes();
-    let mut ids = BTreeSet::new();
-    let mut index = 0usize;
-    while index + 4 < bytes.len() {
-        if !matches!(bytes[index], b'F' | b'f') || bytes[index + 1] != b'-' {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-        let mut segment_end = start + 2;
-        while segment_end < bytes.len() && bytes[segment_end].is_ascii_alphanumeric() {
-            segment_end += 1;
-        }
-        if before_ok
-            && segment_end > start + 2
-            && segment_end + 1 < bytes.len()
-            && bytes[segment_end] == b'-'
-            && bytes[segment_end + 1].is_ascii_digit()
-        {
-            let mut end = segment_end + 1;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-            if after_ok {
-                ids.insert(String::from_utf8_lossy(&bytes[start..end]).to_ascii_uppercase());
-            }
-            index = end.max(index + 1);
-        } else {
-            index += 1;
-        }
-    }
-    ids
-}
-
-fn entry_text(entry: &LedgerEntry) -> String {
-    format!("{} {}", entry.name, entry.keywords).to_ascii_lowercase()
-}
-
-fn entry_parity_scope(entry: &LedgerEntry) -> BTreeSet<&'static str> {
-    let text = entry_text(entry);
-    let mut scope = BTreeSet::new();
-    if text.contains("parity-blind") || text.contains("parity blind") {
-        scope.insert("parity_blind");
-    }
-    if text.contains("reflected") || text.contains("mobius") || text.contains("liouville") {
-        scope.insert("breaks_reflected_hN");
-    }
-    if text.contains("bilinear")
-        || text.contains("type ii")
-        || text.contains("vaughan")
-        || text.contains("harman")
-        || text.contains("buchstab")
-    {
-        scope.insert("harman_type_ii");
-    }
-    if text.contains("level of distribution")
-        || text.contains("bombieri")
-        || text.contains("large sieve")
-    {
-        scope.insert("level_of_dist_gt_half");
-    }
-    if text.contains("fixed-shift") || text.contains("fixed shift") {
-        scope.insert("breaks_fixed_shift");
-    }
-    scope
-}
-
-fn entry_shift_scope(entry: &LedgerEntry) -> BTreeSet<&'static str> {
-    let text = entry_text(entry);
-    let mut scope = BTreeSet::new();
-    if text.contains("fixed-shift") || text.contains("fixed shift") {
-        scope.insert("fixed_h");
-    }
-    scope
-}
-
+/// Adapter over the shared exact-ID / whole-token / parity-shift-scoped
+/// matcher (`pm-barrier-ledger`).  The loop historically caps hits at 16 and
+/// omits empty scope filters rather than treating them as "in scope".
 fn check_ledger(
     query: &str,
     parity_class: &str,
     shift_regime: &str,
-    ledger: &LedgerSnapshot,
+    ledger: &FailureLedgerSnapshot,
 ) -> (Vec<LedgerHit>, usize) {
-    let tokens = tokenize(query);
-    let query_ids = extract_barrier_ids(query);
-    let mut hits = Vec::new();
-    let mut filtered_out_by_scope = 0usize;
-    for entry in &ledger.entries {
-        let upper = entry.status.to_ascii_uppercase();
-        if !(upper.contains("FALSE") || upper.contains("BARRIER")) {
-            continue;
-        }
-        let mut in_scope = true;
-        if !parity_class.is_empty() {
-            let scope = entry_parity_scope(entry);
-            if !scope.is_empty() && !scope.contains(parity_class) {
-                in_scope = false;
-            }
-        }
-        if in_scope && !shift_regime.is_empty() {
-            let scope = entry_shift_scope(entry);
-            if !scope.is_empty() && !scope.contains(shift_regime) {
-                in_scope = false;
-            }
-        }
-        if !in_scope {
-            filtered_out_by_scope += 1;
-            continue;
-        }
-        let haystack_text = format!(
-            "{} {} {} {}",
-            entry.id, entry.name, entry.track, entry.keywords
-        );
-        let haystack_tokens = tokenize_text(&haystack_text, false);
-        let matched: Vec<String> = tokens
-            .iter()
-            .filter(|token| haystack_tokens.contains(*token))
-            .cloned()
-            .collect();
-        let id_exact = query_ids.contains(&entry.id.to_ascii_uppercase());
-        let strong_tokens = tokenize_text(&format!("{} {}", entry.id, entry.name), false);
-        let strong_match = matched.iter().any(|token| strong_tokens.contains(token));
-        if !id_exact && (matched.len() < 2 || !strong_match) {
-            continue;
-        }
-        let severity = if upper.contains("FALSE") {
-            "red_false"
-        } else {
-            "red_barrier"
-        };
-        let matched_terms = if id_exact {
-            let mut with_id = vec![entry.id.clone()];
-            with_id.extend(matched);
-            with_id
-        } else {
-            matched
-        };
-        hits.push(LedgerHit {
-            id: entry.id.clone(),
-            name: entry.name.clone(),
-            status: entry.status.clone(),
-            severity: severity.to_string(),
-            matched_terms,
-        });
+    let mut route_query = RouteBarrierQuery::new(query);
+    if !parity_class.is_empty() {
+        route_query.parity_class = Some(parity_class.to_string());
     }
-    hits.sort_by(|left, right| {
-        right
-            .matched_terms
-            .len()
-            .cmp(&left.matched_terms.len())
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    hits.truncate(16);
-    (hits, filtered_out_by_scope)
+    if !shift_regime.is_empty() {
+        route_query.shift_regime = Some(shift_regime.to_string());
+    }
+    let report = check_route_barriers(&route_query, ledger);
+    let mut hits = report.barrier_hits;
+    hits.truncate(LOOP_MAX_LEDGER_HITS);
+    (hits, report.filtered_out_by_scope)
 }
 
 #[derive(Clone, Debug)]
@@ -698,7 +380,7 @@ impl LoopGateDecision {
             ),
             (
                 "barrier_hits",
-                Json::Array(self.barrier_hits.iter().map(LedgerHit::to_json).collect()),
+                Json::Array(self.barrier_hits.iter().map(ledger_hit_to_json).collect()),
             ),
             (
                 "uniformity_warning",
@@ -778,7 +460,7 @@ impl LoopRound {
             ),
             (
                 "ledger_hits",
-                Json::Array(self.ledger_hits.iter().map(LedgerHit::to_json).collect()),
+                Json::Array(self.ledger_hits.iter().map(ledger_hit_to_json).collect()),
             ),
             ("gate", self.gate.to_json()),
             (
@@ -1139,12 +821,8 @@ pub fn run_loop(request: &LoopRequest) -> LabResult<LoopReport> {
         } else {
             format!("{} {}", request.target_name, request.route_description)
         };
-        let (ledger_hits, ledger_filtered_out_by_scope) = check_ledger(
-            &query,
-            &request.parity_class,
-            &request.shift_regime,
-            &ledger,
-        );
+        let (ledger_hits, ledger_filtered_out_by_scope) =
+            check_ledger(&query, &request.parity_class, &request.shift_regime, ledger);
         let gate = gate_for_round(
             request,
             &dual_evaluation,
@@ -1237,6 +915,7 @@ pub fn run_loop(request: &LoopRequest) -> LabResult<LoopReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pm_barrier_ledger::FailureLedgerEntry;
 
     #[test]
     fn reflection_failure_drives_second_round_separator_expansion() {
@@ -1367,28 +1046,33 @@ mod tests {
 
     #[test]
     fn ledger_matching_uses_exact_ids_whole_tokens_and_scope() {
-        let custom = LedgerSnapshot {
+        let custom = FailureLedgerSnapshot {
+            source_repo: "test".to_string(),
+            pinned_commit: "0".repeat(40),
             entry_count: 3,
             entries: vec![
-                LedgerEntry {
+                FailureLedgerEntry {
                     id: "F-SN-010".to_string(),
                     name: "Exact target".to_string(),
                     track: "single-n".to_string(),
                     status: "BARRIER".to_string(),
+                    tags: Vec::new(),
                     keywords: "routing".to_string(),
                 },
-                LedgerEntry {
+                FailureLedgerEntry {
                     id: "F-SN-0100".to_string(),
                     name: "Exact target extended".to_string(),
                     track: "single-n".to_string(),
                     status: "BARRIER".to_string(),
+                    tags: Vec::new(),
                     keywords: "routing".to_string(),
                 },
-                LedgerEntry {
+                FailureLedgerEntry {
                     id: "F-SUB-001".to_string(),
                     name: "Sumset exponent model growth row subset".to_string(),
                     track: "single-n".to_string(),
                     status: "FALSE".to_string(),
+                    tags: Vec::new(),
                     keywords: "sumset exponent model growth row".to_string(),
                 },
             ],
@@ -1410,14 +1094,14 @@ mod tests {
             "reflected Mobius Liouville parity",
             "breaks_reflected_hN",
             "fixed_h",
-            &embedded,
+            embedded,
         );
         assert!(reflected.iter().any(|hit| hit.id == "F-SN-010"));
         let (harman, filtered) = check_ledger(
             "reflected Mobius Liouville parity",
             "harman_type_ii",
             "fixed_h",
-            &embedded,
+            embedded,
         );
         assert!(!harman.iter().any(|hit| hit.id == "F-SN-010"));
         assert!(filtered > 0);
@@ -1426,19 +1110,23 @@ mod tests {
             "S6 smooth rough classification Walsh at shift N",
             "breaks_fixed_shift",
             "fixed_h",
-            &embedded,
+            embedded,
         );
         assert!(fixed_hits.iter().any(|hit| hit.id == "F-SN-002"));
         let (all_even_hits, _) = check_ledger(
             "S6 smooth rough classification Walsh at shift N",
             "breaks_fixed_shift",
             "reflected_all_even_N",
-            &embedded,
+            embedded,
         );
         assert!(!all_even_hits.iter().any(|hit| hit.id == "F-SN-002"));
         assert_eq!(
-            crate::sha256::sha256_normalized_hex(EMBEDDED_LEDGER.as_bytes()),
-            LEDGER_SNAPSHOT_SHA256
+            pm_barrier_ledger::ledger_snapshot_sha256(),
+            pm_barrier_ledger::LEDGER_SNAPSHOT_SHA256
+        );
+        assert_eq!(
+            pm_barrier_ledger::ledger_snapshot_sha256(),
+            "f76f4d8c61116db5c91908e96638cf31bb3052b11461dcf8a200a432b492342c"
         );
     }
 }

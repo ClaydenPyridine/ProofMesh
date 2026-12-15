@@ -54,66 +54,11 @@ pub fn text_sha256(bytes: &[u8]) -> String {
     sha256_normalized_hex(&normalized)
 }
 
-/// Byte-for-byte port of `pm_service::mcp::signatures::contains_local_path`.
-/// It accepts only `&str` and never panics on UTF-8 input because every slice
+/// Local-path detector shared with `pm-service` and the promotion gate.  It
+/// accepts only `&str` and never panics on UTF-8 input because every slice
 /// boundary is an ASCII byte.
 pub fn contains_local_path(value: &str) -> bool {
-    if value.contains("file://") {
-        return true;
-    }
-    let bytes = value.as_bytes();
-    let len = bytes.len();
-    for index in 0..len {
-        let at_boundary = index == 0
-            || bytes[index - 1].is_ascii_whitespace()
-            || matches!(bytes[index - 1], b'(' | b'"' | b'\'' | b'=');
-        if !at_boundary {
-            continue;
-        }
-        // Windows drive path: `C:\...` or `C:/...`
-        if index + 2 < len
-            && bytes[index].is_ascii_alphabetic()
-            && bytes[index + 1] == b':'
-            && matches!(bytes[index + 2], b'\\' | b'/')
-            && index + 3 < len
-            && !bytes[index + 3].is_ascii_whitespace()
-        {
-            return true;
-        }
-        // UNC path: `\\host\share`
-        if index + 2 < len
-            && bytes[index] == b'\\'
-            && bytes[index + 1] == b'\\'
-            && !bytes[index + 2].is_ascii_whitespace()
-        {
-            let rest = &value[index + 2..];
-            let token = rest.split(char::is_whitespace).next().unwrap_or("");
-            if token.contains('\\') {
-                return true;
-            }
-        }
-        // POSIX absolute path: `/dir/...` (not `//`) or `/file.ext`
-        if bytes[index] == b'/'
-            && index + 1 < len
-            && !bytes[index + 1].is_ascii_whitespace()
-            && bytes[index + 1] != b'/'
-        {
-            let rest = &value[index + 1..];
-            let token = rest.split(char::is_whitespace).next().unwrap_or("");
-            if let Some((first_segment, _)) = token.split_once('/') {
-                if !first_segment.is_empty() {
-                    return true;
-                }
-            }
-            if [".lean", ".json", ".md", ".toml", ".txt", ".yaml", ".yml"]
-                .iter()
-                .any(|extension| token.ends_with(extension))
-            {
-                return true;
-            }
-        }
-    }
-    false
+    pm_barrier_ledger::contains_local_path(value)
 }
 
 pub fn validate_candidate_id(id: &str) -> LabResult<()> {

@@ -99,14 +99,13 @@ fn forbidden_rows(payload: &Value) -> Vec<String> {
                     entry["kind"], entry["id"]
                 ));
             }
-            if matches!(
-                entry["reuse_mode"].as_str(),
-                Some("research_reference") | Some("literature_caveated") | Some("barrier_warning")
-            ) {
-                out.push(format!(
-                    "forbidden reuse_mode {} (id {:?})",
-                    entry["reuse_mode"], entry["id"]
-                ));
+            match entry["reuse_mode"].as_str() {
+                Some("reference_or_request_import") | Some("direct_import") => {}
+                Some(mode) => out.push(format!(
+                    "forbidden reuse_mode {mode} (id {:?})",
+                    entry["id"]
+                )),
+                None => out.push(format!("missing reuse_mode (id {:?})", entry["id"])),
             }
         }
     }

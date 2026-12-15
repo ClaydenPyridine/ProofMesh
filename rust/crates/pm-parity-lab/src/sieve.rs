@@ -379,7 +379,7 @@ fn floor_pow_rational_bounded(n: u64, num: u32, den: u32, upper: u64) -> u64 {
     let mut low = 0u64;
     let mut high = upper.min(n);
     while low < high {
-        let middle = low + (high - low + 1) / 2;
+        let middle = low + (high - low).div_ceil(2);
         // middle^(num/den) <= n  <=>  middle^den <= n^num
         if compare_powers(middle, den, n, num) == Ordering::Greater {
             high = middle - 1;

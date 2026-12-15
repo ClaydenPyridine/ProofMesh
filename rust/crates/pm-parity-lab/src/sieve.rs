@@ -250,24 +250,23 @@ pub fn isqrt(n: u32) -> u32 {
 /// Real-valued low-conductor Dirichlet characters mod 3, 4, 5 and 8.
 /// Values are `0` when `modulus | n`, otherwise `±1`.
 pub fn dirichlet_character(modulus: u32, n: u32) -> Option<i8> {
-    let rem = n % modulus;
     match modulus {
-        3 => Some(match rem {
+        3 => Some(match n % 3 {
             0 => 0,
             1 => 1,
             _ => -1,
         }),
-        4 => Some(match rem {
+        4 => Some(match n % 4 {
             0 | 2 => 0,
             1 => 1,
             _ => -1,
         }),
-        5 => Some(match rem {
+        5 => Some(match n % 5 {
             0 => 0,
             1 | 4 => 1,
             _ => -1,
         }),
-        8 => Some(match rem {
+        8 => Some(match n % 8 {
             0 | 2 | 4 | 6 => 0,
             1 | 7 => 1,
             _ => -1,
@@ -332,5 +331,8 @@ mod tests {
         assert_eq!(dirichlet_character(8, 7), Some(1));
         assert_eq!(dirichlet_character(8, 5), Some(-1));
         assert_eq!(dirichlet_character(6, 1), None);
+        assert_eq!(dirichlet_character(0, 1), None);
+        assert_eq!(dirichlet_character(0, 7), None);
+        assert_eq!(dirichlet_character(u32::MAX, 7), None);
     }
 }

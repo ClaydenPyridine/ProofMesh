@@ -354,6 +354,8 @@ pub struct DualRepEvaluation {
     pub fixture_id: String,
     pub target_domain: String,
     pub representation_count: usize,
+    pub evaluated_pairs: usize,
+    pub matched_pair: Option<MatchedPairEvidence>,
     pub step1_strict_equivalence: bool,
     pub step2_tool_mapping: bool,
     pub step3_complementary_controls: bool,
@@ -373,6 +375,95 @@ pub struct DualRepEvaluation {
     pub r2_tier: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchedPairEvidence {
+    pub left_representation: String,
+    pub right_representation: String,
+    pub left_name: String,
+    pub right_name: String,
+    pub left_tool_mapping: String,
+    pub right_tool_mapping: String,
+    pub left_controls: Vec<String>,
+    pub right_controls: Vec<String>,
+    pub equivalence_transforms: Vec<String>,
+    pub left_exponent_tenths: i64,
+    pub right_exponent_tenths: i64,
+    pub best_individual_exponent_tenths: i64,
+    pub best_individual_log_power: i64,
+    pub joint_exponent_tenths: i64,
+    pub joint_log_power: i64,
+}
+
+impl MatchedPairEvidence {
+    pub fn to_json(&self) -> Json {
+        Json::object(vec![
+            (
+                "left_representation",
+                Json::String(self.left_representation.clone()),
+            ),
+            (
+                "right_representation",
+                Json::String(self.right_representation.clone()),
+            ),
+            ("left_name", Json::String(self.left_name.clone())),
+            ("right_name", Json::String(self.right_name.clone())),
+            (
+                "left_tool_mapping",
+                Json::String(self.left_tool_mapping.clone()),
+            ),
+            (
+                "right_tool_mapping",
+                Json::String(self.right_tool_mapping.clone()),
+            ),
+            (
+                "left_controls",
+                Json::Array(
+                    self.left_controls
+                        .iter()
+                        .map(|value| Json::String(value.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "right_controls",
+                Json::Array(
+                    self.right_controls
+                        .iter()
+                        .map(|value| Json::String(value.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "equivalence_transforms",
+                Json::Array(
+                    self.equivalence_transforms
+                        .iter()
+                        .map(|value| Json::String(value.clone()))
+                        .collect(),
+                ),
+            ),
+            ("left_exponent_tenths", Json::Int(self.left_exponent_tenths)),
+            (
+                "right_exponent_tenths",
+                Json::Int(self.right_exponent_tenths),
+            ),
+            (
+                "best_individual_exponent_tenths",
+                Json::Int(self.best_individual_exponent_tenths),
+            ),
+            (
+                "best_individual_log_power",
+                Json::Int(self.best_individual_log_power),
+            ),
+            (
+                "joint_exponent_tenths",
+                Json::Int(self.joint_exponent_tenths),
+            ),
+            ("joint_log_power", Json::Int(self.joint_log_power)),
+        ])
+    }
+}
+
 impl DualRepEvaluation {
     pub fn to_json(&self) -> Json {
         Json::object(vec![
@@ -381,6 +472,14 @@ impl DualRepEvaluation {
             (
                 "representation_count",
                 Json::Int(self.representation_count as i64),
+            ),
+            ("evaluated_pairs", Json::Int(self.evaluated_pairs as i64)),
+            (
+                "matched_pair",
+                self.matched_pair
+                    .as_ref()
+                    .map(MatchedPairEvidence::to_json)
+                    .unwrap_or(Json::Null),
             ),
             (
                 "step1_strict_equivalence",
@@ -445,37 +544,53 @@ impl DualRepEvaluation {
     }
 }
 
-fn equivalence_reachable(
+fn equivalence_path(
     edges: &[EquivalenceEdge],
     from: Representation,
     to: Representation,
-) -> bool {
+) -> Option<Vec<String>> {
     if from == to {
-        return true;
+        return None;
     }
-    let mut adjacency: BTreeMap<Representation, Vec<Representation>> = BTreeMap::new();
+    let mut adjacency: BTreeMap<Representation, Vec<(Representation, String)>> = BTreeMap::new();
     for edge in edges {
         if !edge.strict_equivalence_verified {
             continue;
         }
-        adjacency.entry(edge.from).or_default().push(edge.to);
-        adjacency.entry(edge.to).or_default().push(edge.from);
+        adjacency
+            .entry(edge.from)
+            .or_default()
+            .push((edge.to, edge.transform.clone()));
+        adjacency
+            .entry(edge.to)
+            .or_default()
+            .push((edge.from, edge.transform.clone()));
     }
     let mut queue = VecDeque::new();
-    let mut seen = BTreeSet::new();
+    let mut visited: BTreeMap<Representation, Option<(Representation, String)>> = BTreeMap::new();
     queue.push_back(from);
-    seen.insert(from);
+    visited.insert(from, None);
     while let Some(node) = queue.pop_front() {
-        for next in adjacency.get(&node).cloned().unwrap_or_default() {
+        for (next, transform) in adjacency.get(&node).cloned().unwrap_or_default() {
+            if visited.contains_key(&next) {
+                continue;
+            }
+            visited.insert(next, Some((node, transform)));
             if next == to {
-                return true;
+                let mut transforms = Vec::new();
+                let mut current = to;
+                while current != from {
+                    let (parent, label) = visited.get(&current).cloned().flatten()?;
+                    transforms.push(label);
+                    current = parent;
+                }
+                transforms.reverse();
+                return Some(transforms);
             }
-            if seen.insert(next) {
-                queue.push_back(next);
-            }
+            queue.push_back(next);
         }
     }
-    false
+    None
 }
 
 fn pair_is_complementary(
@@ -508,73 +623,94 @@ pub fn evaluate_dual_representations(
     let target_domain = target_domain_override
         .unwrap_or(&fixture.target_domain)
         .to_string();
-    let mut step1 = false;
-    let mut step2 = true;
-    for representation in &fixture.representations {
-        if representation.tool_mapping.trim().is_empty()
-            || contains_local_path(&representation.tool_mapping)
-        {
-            step2 = false;
-        }
+    if !matches!(
+        target_domain.as_str(),
+        "FunctionFieldLargeShift" | "IntegerStrongGoldbach"
+    ) {
+        return Err(LabError::Invalid(format!(
+            "unsupported dual-representation target domain '{target_domain}'"
+        )));
     }
-    for left in 0..fixture.representations.len() {
-        for right in (left + 1)..fixture.representations.len() {
-            if equivalence_reachable(
-                &fixture.equivalence_edges,
-                fixture.representations[left].representation,
-                fixture.representations[right].representation,
-            ) {
-                step1 = true;
+    let mut matched_pair: Option<MatchedPairEvidence> = None;
+    let mut evaluated_pairs = 0usize;
+    'pairs: for left_index in 0..fixture.representations.len() {
+        for right_index in (left_index + 1)..fixture.representations.len() {
+            evaluated_pairs += 1;
+            let left = &fixture.representations[left_index];
+            let right = &fixture.representations[right_index];
+            if left.representation == right.representation {
+                continue;
             }
-        }
-    }
-    let mut step3 = false;
-    let mut complementary_controls: Vec<String> = Vec::new();
-    let mut individual_best: Option<i64> = None;
-    let mut chosen_pair: Option<(usize, usize)> = None;
-    for left in 0..fixture.representations.len() {
-        for right in (left + 1)..fixture.representations.len() {
-            if pair_is_complementary(
-                &fixture.representations[left],
-                &fixture.representations[right],
-                &fixture.complementary_pairs,
-            ) {
-                step3 = true;
-                let mut controls: Vec<String> = fixture.representations[left]
+            let Some(equivalence_transforms) = equivalence_path(
+                &fixture.equivalence_edges,
+                left.representation,
+                right.representation,
+            ) else {
+                continue;
+            };
+            let step2 = !left.tool_mapping.trim().is_empty()
+                && !contains_local_path(&left.tool_mapping)
+                && !right.tool_mapping.trim().is_empty()
+                && !contains_local_path(&right.tool_mapping);
+            let step3 = pair_is_complementary(left, right, &fixture.complementary_pairs);
+            let left_bound = (left.error_exponent_tenths, left.log_power);
+            let right_bound = (right.error_exponent_tenths, right.log_power);
+            let best_individual = left_bound.min(right_bound);
+            let joint = (fixture.joint_exponent_tenths, fixture.joint_log_power);
+            let step4 = joint < best_individual;
+            if step2 && step3 && step4 {
+                let left_controls: Vec<String> = left
                     .controls
                     .iter()
-                    .chain(fixture.representations[right].controls.iter())
                     .map(|value| value.as_str().to_string())
                     .collect();
-                controls.sort();
-                controls.dedup();
-                complementary_controls = controls;
-                let best = fixture.representations[left]
-                    .error_exponent_tenths
-                    .min(fixture.representations[right].error_exponent_tenths);
-                individual_best = Some(best);
-                chosen_pair = Some((left, right));
-                break;
+                let right_controls: Vec<String> = right
+                    .controls
+                    .iter()
+                    .map(|value| value.as_str().to_string())
+                    .collect();
+                matched_pair = Some(MatchedPairEvidence {
+                    left_representation: left.representation.as_str().to_string(),
+                    right_representation: right.representation.as_str().to_string(),
+                    left_name: left.name.clone(),
+                    right_name: right.name.clone(),
+                    left_tool_mapping: left.tool_mapping.clone(),
+                    right_tool_mapping: right.tool_mapping.clone(),
+                    left_controls,
+                    right_controls,
+                    equivalence_transforms,
+                    left_exponent_tenths: left.error_exponent_tenths,
+                    right_exponent_tenths: right.error_exponent_tenths,
+                    best_individual_exponent_tenths: best_individual.0,
+                    best_individual_log_power: best_individual.1,
+                    joint_exponent_tenths: fixture.joint_exponent_tenths,
+                    joint_log_power: fixture.joint_log_power,
+                });
+                break 'pairs;
             }
         }
-        if chosen_pair.is_some() {
-            break;
-        }
     }
-    let step4 = if step3 {
-        let best = individual_best.unwrap_or(i64::MAX);
-        fixture.joint_exponent_tenths < best
-            || (fixture.joint_exponent_tenths == best
-                && fixture.joint_log_power
-                    < fixture
-                        .representations
-                        .iter()
-                        .map(|rep| rep.log_power)
-                        .min()
-                        .unwrap_or(i64::MAX))
-    } else {
-        false
-    };
+    let mut step1 = false;
+    let mut step2 = false;
+    let mut step3 = false;
+    let mut step4 = false;
+    let mut complementary_controls: Vec<String> = Vec::new();
+    let mut individual_best: Option<i64> = None;
+    if let Some(pair) = &matched_pair {
+        step1 = true;
+        step2 = true;
+        step3 = true;
+        step4 = true;
+        complementary_controls = pair
+            .left_controls
+            .iter()
+            .chain(pair.right_controls.iter())
+            .cloned()
+            .collect();
+        complementary_controls.sort();
+        complementary_controls.dedup();
+        individual_best = Some(pair.best_individual_exponent_tenths);
+    }
     let integer_target = target_domain == "IntegerStrongGoldbach";
     let required: BTreeSet<&str> = INTEGER_STRONGGOLDBACH_REQUIRED_THEOREMS
         .iter()
@@ -585,7 +721,11 @@ pub fn evaluate_dual_representations(
         .iter()
         .map(|theorem| theorem.id.as_str())
         .collect();
-    let r2_exact_match = reported == required;
+    let r2_exact_match = if integer_target {
+        reported == required
+    } else {
+        true
+    };
     let r2_missing_theorems: Vec<String> = if integer_target {
         fixture
             .integer_missing_theorems
@@ -595,19 +735,22 @@ pub fn evaluate_dual_representations(
     } else {
         Vec::new()
     };
-    let integer_transfer_blocked = integer_target && !r2_missing_theorems.is_empty();
-    let hallucinated_transfer_prevented = integer_transfer_blocked && r2_exact_match;
+    let integer_transfer_blocked = integer_target;
+    let hallucinated_transfer_prevented =
+        integer_transfer_blocked && (!integer_target || r2_exact_match);
     let step5 = fixture.parity_sensitive
         && if integer_target {
             integer_transfer_blocked && r2_exact_match
         } else {
             true
         };
-    let compatible = step1 && step2 && step3 && step4 && !integer_transfer_blocked;
+    let compatible = step1 && step2 && step3 && step4 && step5 && !integer_transfer_blocked;
     Ok(DualRepEvaluation {
         fixture_id: fixture.id.clone(),
         target_domain: target_domain.clone(),
         representation_count: fixture.representations.len(),
+        evaluated_pairs,
+        matched_pair,
         step1_strict_equivalence: step1,
         step2_tool_mapping: step2,
         step3_complementary_controls: step3,
@@ -698,11 +841,15 @@ mod tests {
         assert_eq!(vertices.len(), 6);
         for left in 0..Representation::ALL.len() {
             for right in 0..Representation::ALL.len() {
-                assert!(equivalence_reachable(
-                    &graph,
-                    Representation::ALL[left],
-                    Representation::ALL[right]
-                ));
+                assert!(
+                    Representation::ALL[left] == Representation::ALL[right]
+                        || equivalence_path(
+                            &graph,
+                            Representation::ALL[left],
+                            Representation::ALL[right]
+                        )
+                        .is_some()
+                );
             }
         }
         let json = representation_graph_json();
@@ -727,6 +874,22 @@ mod tests {
         assert!(evaluation.step4_joint_error_improved);
         assert!(evaluation.step5_parity_and_r2_audit);
         assert!(evaluation.compatible);
+        let pair = evaluation
+            .matched_pair
+            .as_ref()
+            .expect("same-pair evidence");
+        assert_eq!(pair.left_representation, "spectral_trace");
+        assert_eq!(pair.right_representation, "bilinear_matrix");
+        assert_eq!(pair.left_name, "sheaf trace formula");
+        assert_eq!(pair.right_name, "bilinear matrix completion");
+        assert_eq!(pair.left_controls, vec!["max_entry_size".to_string()]);
+        assert_eq!(pair.right_controls, vec!["total_multiplicity".to_string()]);
+        assert!(pair
+            .equivalence_transforms
+            .iter()
+            .any(|transform| transform.contains("Poincare")));
+        assert_eq!(pair.best_individual_exponent_tenths, 80);
+        assert_eq!(pair.joint_exponent_tenths, 60);
         assert_eq!(
             evaluation.complementary_controls,
             vec![
@@ -794,5 +957,117 @@ mod tests {
         assert!(statements
             .iter()
             .any(|text| text.contains("Frobenius") && text.contains("Deligne")));
+    }
+
+    #[test]
+    fn integer_target_blocks_even_when_missing_theorem_list_is_missing_or_empty() {
+        let mut fixture = fixture();
+        fixture.integer_missing_theorems.clear();
+        let evaluation =
+            evaluate_dual_representations(&fixture, Some("IntegerStrongGoldbach")).unwrap();
+        assert!(evaluation.integer_transfer_blocked);
+        assert!(!evaluation.r2_exact_match);
+        assert!(!evaluation.step5_parity_and_r2_audit);
+        assert!(!evaluation.compatible);
+        assert!(!evaluation.hallucinated_transfer_prevented);
+        assert!(evaluation.r2_missing_theorems.is_empty());
+        assert_eq!(evaluation.r2_tier, "R2_open_or_unproved_conjecture");
+    }
+
+    #[test]
+    fn parity_insensitive_fixture_cannot_be_compatible() {
+        let mut fixture = fixture();
+        fixture.parity_sensitive = false;
+        let evaluation =
+            evaluate_dual_representations(&fixture, Some("FunctionFieldLargeShift")).unwrap();
+        assert!(evaluation.matched_pair.is_some());
+        assert!(evaluation.step1_strict_equivalence);
+        assert!(evaluation.step4_joint_error_improved);
+        assert!(!evaluation.step5_parity_and_r2_audit);
+        assert!(!evaluation.compatible);
+    }
+
+    #[test]
+    fn three_representations_with_split_evidence_are_rejected() {
+        let edge = |from, to, transform: &str| EquivalenceEdge {
+            from,
+            to,
+            transform: transform.to_string(),
+            strict_equivalence_verified: true,
+        };
+        let record =
+            |representation, name: &str, controls: Vec<ControlDimension>, exponent: i64| {
+                RepresentationRecord {
+                    representation,
+                    name: name.to_string(),
+                    controls: controls.into_iter().collect(),
+                    tool_mapping: format!("{}_kit", representation.as_str()),
+                    error_exponent_tenths: exponent,
+                    log_power: 2,
+                }
+            };
+        let fixture = DualRepFixture {
+            id: "split-evidence-negative".to_string(),
+            target_domain: "FunctionFieldLargeShift".to_string(),
+            representations: vec![
+                // A is extremely strong on its own, so the joint 50 does not beat A-B's best A bound.
+                record(
+                    Representation::SpectralTrace,
+                    "trace A",
+                    vec![ControlDimension::MaxEntrySize],
+                    0,
+                ),
+                record(
+                    Representation::BilinearMatrix,
+                    "bilinear B",
+                    vec![ControlDimension::TotalMultiplicity],
+                    90,
+                ),
+                record(
+                    Representation::Fourier,
+                    "fourier C",
+                    vec![ControlDimension::L2Energy],
+                    70,
+                ),
+            ],
+            equivalence_edges: vec![
+                edge(
+                    Representation::SpectralTrace,
+                    Representation::BilinearMatrix,
+                    "A to B",
+                ),
+                edge(
+                    Representation::BilinearMatrix,
+                    Representation::Fourier,
+                    "B to C",
+                ),
+            ],
+            complementary_pairs: vec![(
+                ControlDimension::MaxEntrySize,
+                ControlDimension::TotalMultiplicity,
+            )],
+            joint_exponent_tenths: 50,
+            joint_log_power: 1,
+            parity_sensitive: true,
+            parity_class: "breaks_fixed_shift".to_string(),
+            integer_missing_theorems: Vec::new(),
+        };
+        let evaluation =
+            evaluate_dual_representations(&fixture, Some("FunctionFieldLargeShift")).unwrap();
+        assert_eq!(evaluation.evaluated_pairs, 3);
+        assert!(evaluation.matched_pair.is_none());
+        assert!(!evaluation.step1_strict_equivalence);
+        assert!(!evaluation.step2_tool_mapping);
+        assert!(!evaluation.step3_complementary_controls);
+        assert!(!evaluation.step4_joint_error_improved);
+        assert!(!evaluation.compatible);
+        assert!(evaluation.complementary_controls.is_empty());
+        assert!(evaluation.individual_best_exponent_tenths.is_none());
+    }
+
+    #[test]
+    fn unsupported_target_domain_is_rejected() {
+        let fixture = fixture();
+        assert!(evaluate_dual_representations(&fixture, Some("UnknownDomain")).is_err());
     }
 }

@@ -1248,6 +1248,7 @@ dependencies = [
  "hmac",
  "pm-data",
  "pm-domain",
+ "pm-parity-lab",
  "pm-worker",
  "regex-automata",
  "reqwest",

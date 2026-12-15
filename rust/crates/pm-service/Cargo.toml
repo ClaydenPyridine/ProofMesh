@@ -24,3 +24,4 @@ tracing.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 pm-worker = { path = "../pm-worker" }
+pm-parity-lab = { path = "../pm-parity-lab" }

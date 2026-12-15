@@ -123,13 +123,17 @@ The corresponding reports and configuration hashes are in the checked-in
 Their `target_node` is `short2_simultaneous_peaks`. To index a single report or
 an entire batch, export a pinned catalog as shown above. Research entries
 expose `probe_type`, `rough_control_verdict`, `config_sha256`,
-`source_sha256`, `report_sha256`, and `reuse_mode=research_reference`, never an
-`import` field; `only_importable=true` excludes them.
+`report_sha256`, and their target metadata, never an `import` field. The
+Schema-v1 catalog input does not carry `reuse_mode`; the Host computes
+`reuse_mode=research_reference` at search time. `only_importable=true`
+excludes them. Legacy `schema_version=1` research inputs in `--batch-dir` are
+reported as explicit `skipped=true` rows with reason
+`legacy_schema_version_1`; malformed JSON files produce explicit error rows.
 
 ## Benchmark
 
 `docs/research/PARITY_LAB_BENCHMARK.md` records the segmented-sieve memory and
-runtime envelope. The CI tests build the `10^7` table (thirty bytes per integer:
+runtime envelope. The CI tests build the `10^7` table (three bytes per integer:
 one byte Liouville plus two bytes capped smallest prime factor) and exercise
 the `10^8` block boundaries through `pm_parity_lab::sieve::Tables`.
 

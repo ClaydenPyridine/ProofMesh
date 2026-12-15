@@ -80,4 +80,19 @@ lake env lean <consumer-demo.lean>
 - Missing dependencies in the destination: the toolkit repository's Lake project, Lean `v4.36.0` + Mathlib revision pin, catalog/attribution shard CI, and its `main_guard.py`/catalog validation. The toolkit's `main_guard.py` forbids the token `axiom` in committed Lean sources, so axiom printing must remain a separate audit command.
 - Non-blocking review follow-ups for the toolkit submission: avoid global `@[simp]` on `trunc_apply_of_le`/`trunc_apply_of_gt` (scope or drop it to limit simp-set pollution), and add a re-indexing lemma turning `vaughanTypeIISum` into the standard bilinear `∑_{m > U} ∑_{k > V}` form.
 
-Because the clean-environment, catalog-index, and toolkit-CI stages are missing, the previous `REUSE_VERIFIED` claim is withdrawn; this file is a research methodology/reference record only.
+## Round 3 update — formal toolkit submission
+
+The four shards now exist in the dedicated toolkit repository as PR [#777](https://github.com/goldbach-proofs-resources/goldbach-grh-circle-toolkit/pull/777), base `main`, branch `feat/vaughan-heath-brown-kit-core`, head commit `9067df58c6d73d09d0800768c9995256c8761a4d`:
+
+- `lean/GoldbachCircleToolkit/VaughanHeathBrownKitCore.lean`
+- `lean/Examples/VaughanHeathBrownKitCoreDemo.lean`
+- `docs/catalog.d/VaughanHeathBrownKitCore.json`
+- `docs/attribution.d/VaughanHeathBrownKitCore.md`
+
+Round 3 upgrades the module beyond the Round 2 archive: it now uses minimal precise Mathlib imports (`Mathlib.NumberTheory.ArithmeticFunction.VonMangoldt`, `Mathlib.NumberTheory.Divisors`, `Mathlib.Tactic`) instead of `import Mathlib`; global `@[simp]` attributes were removed; `vaughan_typeI_double_sum` and `vaughan_typeII_double_sum` were added (with the demo calling both and naming five worked theorems); all six main theorem `#print axioms` outputs list only `[propext, Classical.choice, Quot.sound]`.
+
+Toolkit-local verification (PR #777): `main_guard.py` PASS; `audit_statements.py file <module> <demo> --fail-on high` exit 0; `check_tool_catalog.py` PASS; `check_links.py` PASS; `check_tier1_imports.py` PASS; `olean_budget.py check` PASS (module 0.77 MiB / 512 MiB cap, demo 0.03 MiB); 910 toolkit unit tests OK (1 skipped); remote `main-guard` SUCCESS and `pr-auto-gate` SUCCESS. A toolkit catalog index built from that checkout contains exactly one shard hit: `id=VaughanHeathBrownKitCore`, `import=GoldbachCircleToolkit.VaughanHeathBrownKitCore`.
+
+This ProofMesh PR still carries no Lean module and does not claim `REUSE_VERIFIED` from ProofMesh CI; the importable theorem archive is now the toolkit repository's PR #777. ProofMesh's `#732` remains a pinned reference/methodology record; consumer reuse is validated through the toolkit repository's catalog/CI and, once merged, its catalog snapshot. No cross-repository write or merge was performed beyond opening PR #777.
+
+The earlier missing-stage list records the pre-submission state at Round 2; with PR #777 those stages are addressed in the toolkit repository rather than in ProofMesh.

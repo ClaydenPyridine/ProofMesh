@@ -171,6 +171,10 @@ pub fn shift_correlation(
 }
 
 /// Average of reflected means over shifts `0..=radius`.
+///
+/// Note that `N + shift - p` flips parity when `shift` changes by one, so
+/// this is an averaging diagnostic over the listed shifts, not a pointwise
+/// all-even-N uniformity statement.
 pub fn average_reflected_mean(
     tables: &Tables,
     n: u32,
@@ -254,7 +258,7 @@ pub fn analyze_reflected_peak(
     request: &PeakScanRequest,
     deadline: &Deadline,
 ) -> LabResult<Json> {
-    if request.shift.abs() > 64 {
+    if !(-64..=64).contains(&request.shift) {
         return Err(LabError::Invalid(
             "reflected shift must be in -64..=64".into(),
         ));
@@ -266,6 +270,11 @@ pub fn analyze_reflected_peak(
     }
     // Validate target/budget before scanning.
     let budget_n = request.budget_reference_n.unwrap_or(u64::from(request.n));
+    if budget_n > i64::MAX as u64 {
+        return Err(LabError::Invalid(
+            "budget_reference_n exceeds the i64 JSON integer range".into(),
+        ));
+    }
     let target_budget = target_budget_for(&request.target_node, budget_n)?;
     let (prime_mass, signed_sum) = reflected_sum(tables, request.n, request.shift, deadline)?;
     let reflected_mean = if prime_mass > 0.0 {
@@ -310,6 +319,13 @@ pub fn analyze_reflected_peak(
         ),
         ("observed_saving", Json::Float(observed_saving)),
         ("saving_gap", Json::Float(saving_gap)),
+        (
+            "saving_gap_note",
+            Json::String(
+                "observed_saving is a finite normalization diagnostic; a small saving_gap does not close the analytic uniformity gap"
+                    .to_string(),
+            ),
+        ),
         (
             "missing_uniformity",
             Json::String(request.regime.missing_uniformity().to_string()),
@@ -433,5 +449,34 @@ mod tests {
             &Deadline::none()
         )
         .is_err());
+    }
+
+    #[test]
+    fn shift_and_budget_boundaries_reject_without_wrapping_or_panicking() {
+        let tables = Tables::build(20_000, &Deadline::none()).unwrap();
+        let mut request =
+            PeakScanRequest::new("short2_simultaneous_peaks", 10_000, 0, ShiftRegime::FixedH);
+        request.shift = i32::MIN;
+        assert!(analyze_reflected_peak(&tables, &request, &Deadline::none()).is_err());
+        request.shift = -65;
+        assert!(analyze_reflected_peak(&tables, &request, &Deadline::none()).is_err());
+        request.shift = 65;
+        assert!(analyze_reflected_peak(&tables, &request, &Deadline::none()).is_err());
+        request.shift = -64;
+        assert!(analyze_reflected_peak(&tables, &request, &Deadline::none()).is_ok());
+        request.shift = 64;
+        assert!(analyze_reflected_peak(&tables, &request, &Deadline::none()).is_ok());
+
+        request.shift = 0;
+        request.budget_reference_n = Some(u64::MAX);
+        assert!(analyze_reflected_peak(&tables, &request, &Deadline::none()).is_err());
+        request.budget_reference_n = Some(i64::MAX as u64 + 1);
+        assert!(analyze_reflected_peak(&tables, &request, &Deadline::none()).is_err());
+        request.budget_reference_n = Some(i64::MAX as u64);
+        let report = analyze_reflected_peak(&tables, &request, &Deadline::none()).unwrap();
+        assert_eq!(
+            report.get("budget_reference_n").and_then(Json::as_i64),
+            Some(i64::MAX)
+        );
     }
 }

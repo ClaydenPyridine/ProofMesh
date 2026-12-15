@@ -59,7 +59,7 @@ impl BaseOp {
             BaseOp::DivisorK(k) => {
                 let mut mask = [0i64; MASK_CELLS];
                 for (index, cell) in mask.iter_mut().enumerate() {
-                    if (index as u8 + k).is_multiple_of(2) {
+                    if (index as u64 + u64::from(k)).is_multiple_of(2) {
                         *cell = 1;
                     }
                 }
@@ -68,7 +68,7 @@ impl BaseOp {
             BaseOp::DirichletChar(modulus) => {
                 let mut mask = [0i64; MASK_CELLS];
                 for (index, cell) in mask.iter_mut().enumerate() {
-                    if (index as u32 + modulus).is_multiple_of(2) {
+                    if (index as u64 + u64::from(modulus)).is_multiple_of(2) {
                         *cell = 1;
                     }
                 }
@@ -130,7 +130,7 @@ impl Expr {
                 let a = inner.mask();
                 let mut out = [0i64; MASK_CELLS];
                 for (index, slot) in out.iter_mut().enumerate() {
-                    if (index as u32 + z_id).is_multiple_of(2) {
+                    if (index as u64 + u64::from(*z_id)).is_multiple_of(2) {
                         *slot = a[index];
                     }
                 }
@@ -140,7 +140,7 @@ impl Expr {
                 let a = inner.mask();
                 let mut out = [0i64; MASK_CELLS];
                 for (index, slot) in out.iter_mut().enumerate() {
-                    if (index as u32 + y_id) % 2 == 1 {
+                    if !(index as u64 + u64::from(*y_id)).is_multiple_of(2) {
                         *slot = a[index];
                     }
                 }
@@ -150,7 +150,9 @@ impl Expr {
                 let a = inner.mask();
                 let mut out = [0i64; MASK_CELLS];
                 for (index, slot) in out.iter_mut().enumerate() {
-                    let source = ((*n as usize) + MASK_CELLS - (index % MASK_CELLS)) % MASK_CELLS;
+                    let source = ((u64::from(*n) + MASK_CELLS as u64
+                        - (index as u64 % MASK_CELLS as u64))
+                        % MASK_CELLS as u64) as usize;
                     *slot = a[source];
                 }
                 out
@@ -226,6 +228,11 @@ pub struct ExpansionReport {
     pub new_families: Vec<String>,
     pub duplicate_families: Vec<String>,
     pub separator_y: Vec<i64>,
+    pub budget: usize,
+    pub explored_expressions: usize,
+    pub pruned_expressions: usize,
+    pub budget_exhausted: bool,
+    pub exhausted: bool,
     pub stop_reason: Option<String>,
     pub lean_scaffold: String,
 }
@@ -269,6 +276,17 @@ impl ExpansionReport {
                         .collect(),
                 ),
             ),
+            ("budget", Json::Int(self.budget as i64)),
+            (
+                "explored_expressions",
+                Json::Int(self.explored_expressions as i64),
+            ),
+            (
+                "pruned_expressions",
+                Json::Int(self.pruned_expressions as i64),
+            ),
+            ("budget_exhausted", Json::Bool(self.budget_exhausted)),
+            ("exhausted", Json::Bool(self.exhausted)),
             (
                 "stop_reason",
                 self.stop_reason
@@ -336,11 +354,42 @@ fn base_expressions() -> Vec<Expr> {
     expressions
 }
 
+fn split_top_level_comma(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    for (index, character) in text.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => return Some((&text[..index], &text[index + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn canonicalize_expression_text(text: &str) -> String {
+    let trimmed = text.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("conv(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        if let Some((left, right)) = split_top_level_comma(inner) {
+            let mut operands = [
+                canonicalize_expression_text(left),
+                canonicalize_expression_text(right),
+            ];
+            operands.sort();
+            return format!("conv({}, {})", operands[0], operands[1]);
+        }
+    }
+    trimmed.to_string()
+}
+
 fn existing_family_ids(current_dict: &[DictTerm]) -> BTreeSet<String> {
     current_dict
         .iter()
         .map(|term| {
-            let digest = sha256_hex(term.expr.as_bytes());
+            let digest = sha256_hex(canonicalize_expression_text(&term.expr).as_bytes());
             format!("parity725-op-{}", &digest[..16])
         })
         .collect()
@@ -353,6 +402,11 @@ fn lean_scaffold(candidates: &[OperatorCandidate]) -> String {
     ];
     for (index, candidate) in candidates.iter().enumerate() {
         lines.push(format!("-- family {}", candidate.family_id));
+        lines.push(format!(
+            "-- canonical expression: {}",
+            candidate.canonical_expr
+        ));
+        lines.push("-- syntax placeholder only; no analytic theorem is claimed".to_string());
         lines.push(format!(
             "theorem op_{index} {{R : Type}} [Lean.Grind.CommRing R] (x : R) : x * 1 = x := by"
         ));
@@ -385,19 +439,28 @@ pub fn expand_dictionary_from_separator(
     let mut candidates = Vec::new();
     let mut new_families = Vec::new();
     let mut duplicate_families = Vec::new();
-    let mut generated = 0usize;
-    for expression in base_expressions() {
+    let mut explored_expressions = 0usize;
+    let mut pruned_expressions = 0usize;
+    let mut budget_exhausted = false;
+    let expressions = base_expressions();
+    let mut index = 0usize;
+    while index < expressions.len() {
         if candidates.len() >= budget {
+            budget_exhausted = true;
             break;
         }
-        generated += 1;
+        let expression = &expressions[index];
+        index += 1;
+        explored_expressions += 1;
         let mask = expression.mask();
         let dot_value = dot(&separator, &mask);
         if dot_value == 0 {
+            pruned_expressions += 1;
             continue;
         }
-        let family_id = family_id_for_expr(&expression);
+        let family_id = family_id_for_expr(expression);
         if existing.contains(&family_id) || !seen_families.insert(family_id.clone()) {
+            pruned_expressions += 1;
             if !duplicate_families.contains(&family_id) {
                 duplicate_families.push(family_id);
             }
@@ -409,17 +472,20 @@ pub fn expand_dictionary_from_separator(
             mask,
             dot_with_separator: dot_value,
             family_id,
-            expression,
+            expression: expression.clone(),
         });
     }
-    let stop_reason = if new_families.is_empty() {
-        Some("equivalent_rewrites_only".to_string())
-    } else if generated < budget {
-        None
-    } else if budget == 0 {
+    let exhausted = !budget_exhausted && index >= expressions.len();
+    let stop_reason = if budget == 0 {
         Some("budget_zero".to_string())
-    } else {
+    } else if budget_exhausted {
         Some("budget_exhausted".to_string())
+    } else if new_families.is_empty() {
+        Some("equivalent_rewrites_only".to_string())
+    } else if exhausted {
+        Some("grammar_exhausted".to_string())
+    } else {
+        None
     };
     let scaffold = lean_scaffold(&candidates);
     Ok(ExpansionReport {
@@ -427,6 +493,11 @@ pub fn expand_dictionary_from_separator(
         new_families,
         duplicate_families,
         separator_y: separator.to_vec(),
+        budget,
+        explored_expressions,
+        pruned_expressions,
+        budget_exhausted,
+        exhausted,
         stop_reason,
         lean_scaffold: scaffold,
     })
@@ -454,6 +525,12 @@ mod tests {
         let unique: BTreeSet<&str> = report.new_families.iter().map(String::as_str).collect();
         assert_eq!(unique.len(), report.new_families.len());
         assert!(report.lean_scaffold.contains("#print axioms op_0"));
+        assert!(report
+            .lean_scaffold
+            .contains("syntax placeholder only; no analytic theorem is claimed"));
+        assert!(report
+            .lean_scaffold
+            .contains(&report.candidates[0].canonical_expr));
         let json = report.to_json();
         assert_eq!(
             json.get("stop_reason").and_then(Json::as_str),
@@ -467,7 +544,9 @@ mod tests {
         let y = separator_vector();
         let first = expand_dictionary_from_separator(&terms, &y, usize::MAX / 2).unwrap();
         assert!(!first.new_families.is_empty());
-        assert_eq!(first.stop_reason, None);
+        assert_eq!(first.stop_reason.as_deref(), Some("grammar_exhausted"));
+        assert!(first.exhausted);
+        assert!(!first.budget_exhausted);
 
         let mut extended = terms.clone();
         for candidate in &first.candidates {
@@ -511,5 +590,98 @@ mod tests {
         assert_eq!(expr.canonical(), swapped.canonical());
         assert_eq!(family_id_for_expr(&expr), family_id_for_expr(&swapped));
         assert_eq!(expr.mask(), swapped.mask());
+    }
+
+    #[test]
+    fn budget_zero_exact_cap_exhaustion_and_overflow_are_explicit() {
+        let terms = build_dictionary();
+        let y = separator_vector();
+        let all = expand_dictionary_from_separator(&terms, &y, usize::MAX / 2).unwrap();
+        let accepted = all.candidates.len();
+        assert!(accepted > 0);
+        assert_eq!(all.explored_expressions, accepted + all.pruned_expressions);
+        assert!(all.pruned_expressions > 0);
+
+        let zero = expand_dictionary_from_separator(&terms, &y, 0).unwrap();
+        assert!(zero.candidates.is_empty());
+        assert_eq!(zero.explored_expressions, 0);
+        assert_eq!(zero.pruned_expressions, 0);
+        assert!(zero.budget_exhausted);
+        assert!(!zero.exhausted);
+        assert_eq!(zero.stop_reason.as_deref(), Some("budget_zero"));
+
+        let exact = expand_dictionary_from_separator(&terms, &y, accepted).unwrap();
+        assert_eq!(exact.candidates.len(), accepted);
+        assert!(exact.budget_exhausted);
+        assert!(!exact.exhausted);
+        assert_eq!(exact.stop_reason.as_deref(), Some("budget_exhausted"));
+
+        let cap = expand_dictionary_from_separator(&terms, &y, accepted - 1).unwrap();
+        assert_eq!(cap.candidates.len(), accepted - 1);
+        assert!(cap.budget_exhausted);
+        assert!(!cap.exhausted);
+        assert_eq!(cap.stop_reason.as_deref(), Some("budget_exhausted"));
+
+        let over = expand_dictionary_from_separator(&terms, &y, accepted + 1000).unwrap();
+        assert!(over.exhausted);
+        assert!(!over.budget_exhausted);
+        assert_eq!(over.candidates.len(), accepted);
+        assert_eq!(over.stop_reason.as_deref(), Some("grammar_exhausted"));
+
+        // High parameters must not overflow the mask arithmetic.
+        let expand = Expr::Conv(
+            Box::new(Expr::Base(BaseOp::DivisorK(u8::MAX))),
+            Box::new(Expr::Base(BaseOp::DirichletChar(u32::MAX))),
+        );
+        let _ = expand.mask();
+        let rough = Expr::Rough(
+            u32::MAX,
+            Box::new(Expr::WeightedShift(
+                i32::MIN,
+                Box::new(Expr::Base(BaseOp::Log)),
+            )),
+        );
+        let _ = rough.mask();
+        let smooth = Expr::Smooth(
+            u32::MAX,
+            Box::new(Expr::Reflect(u32::MAX, Box::new(Expr::Base(BaseOp::One)))),
+        );
+        let _ = smooth.mask();
+    }
+
+    #[test]
+    fn existing_family_ids_use_canonical_conv_order() {
+        let terms = build_dictionary();
+        let y = separator_vector();
+        let all = expand_dictionary_from_separator(&terms, &y, usize::MAX / 2).unwrap();
+        let conv_mu_log = all
+            .candidates
+            .iter()
+            .find(|candidate| candidate.canonical_expr == "conv(log, mu)")
+            .expect("conv(log, mu) candidate");
+        let mut extended = terms.clone();
+        extended.push(DictTerm {
+            expr: "conv(mu, log)".to_string(),
+            kind: crate::symbolic_dict::TermKind::Short,
+            mask: [0i8; 9],
+        });
+        for candidate in &all.candidates {
+            if candidate.family_id == conv_mu_log.family_id {
+                continue;
+            }
+            extended.push(DictTerm {
+                expr: candidate.canonical_expr.clone(),
+                kind: crate::symbolic_dict::TermKind::Short,
+                mask: [0i8; 9],
+            });
+        }
+        let report = expand_dictionary_from_separator(&extended, &y, usize::MAX / 2).unwrap();
+        assert!(report.candidates.is_empty());
+        assert!(report.new_families.is_empty());
+        assert!(report.duplicate_families.contains(&conv_mu_log.family_id));
+        assert_eq!(
+            report.stop_reason.as_deref(),
+            Some("equivalent_rewrites_only")
+        );
     }
 }

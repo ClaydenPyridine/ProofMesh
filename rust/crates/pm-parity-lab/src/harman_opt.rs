@@ -17,9 +17,7 @@ pub struct Rational {
     den: i128,
 }
 
-fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
-    a = a.abs();
-    b = b.abs();
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let remainder = a % b;
         a = b;
@@ -40,8 +38,18 @@ impl Rational {
         if den == 0 {
             return Err("rational denominator cannot be zero".into());
         }
-        let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
-        let divisor = gcd_i128(num, den);
+        let (num, den) = if den < 0 {
+            (
+                num.checked_neg()
+                    .ok_or_else(|| "rational overflow".to_string())?,
+                den.checked_neg()
+                    .ok_or_else(|| "rational overflow".to_string())?,
+            )
+        } else {
+            (num, den)
+        };
+        let divisor = gcd_u128(num.unsigned_abs(), den as u128);
+        let divisor = i128::try_from(divisor).map_err(|_| "rational overflow".to_string())?;
         Ok(Self {
             num: num / divisor,
             den: den / divisor,
@@ -72,8 +80,13 @@ impl Rational {
             if right.contains('.') {
                 return Err(format!("invalid decimal rational '{text}'"));
             }
-            let negative = left.starts_with('-');
-            let integer_part = left.trim_start_matches(['+', '-']);
+            let (negative, integer_part) = if let Some(rest) = left.strip_prefix('-') {
+                (true, rest)
+            } else if let Some(rest) = left.strip_prefix('+') {
+                (false, rest)
+            } else {
+                (false, left)
+            };
             if integer_part.is_empty() && right.is_empty() {
                 return Err(format!("invalid decimal rational '{text}'"));
             }
@@ -371,6 +384,12 @@ pub struct HarmanSolution {
     pub alpha2: Rational,
     pub certificate: RationalDualCertificate,
     pub discretization_error_bound: Rational,
+    pub finite_relaxation_optimum: Rational,
+    pub search_best_objective: Rational,
+    pub general_trivial_upper_bound: Rational,
+    pub enumerated_vertices: usize,
+    pub search_exhausted: bool,
+    pub optimality_scope: String,
 }
 
 impl HarmanSolution {
@@ -391,6 +410,27 @@ impl HarmanSolution {
             (
                 "sieve_weight_lower_bound",
                 Json::String(Rational::ZERO.to_string()),
+            ),
+            (
+                "finite_relaxation_optimum",
+                self.finite_relaxation_optimum.to_json(),
+            ),
+            (
+                "search_best_objective",
+                self.search_best_objective.to_json(),
+            ),
+            (
+                "general_trivial_upper_bound",
+                self.general_trivial_upper_bound.to_json(),
+            ),
+            (
+                "enumerated_vertices",
+                Json::Int(self.enumerated_vertices as i64),
+            ),
+            ("search_exhausted", Json::Bool(self.search_exhausted)),
+            (
+                "optimality_scope",
+                Json::String(self.optimality_scope.clone()),
             ),
         ])
     }
@@ -529,7 +569,9 @@ pub fn solve_harman_lp(
     ];
 
     let mut best: Option<([Rational; 3], Rational, [usize; 3])> = None;
+    let mut enumerated_vertices = 0usize;
     for combination in COMBINATIONS_7_3 {
+        enumerated_vertices += 1;
         let matrix = [
             rows[combination[0]],
             rows[combination[1]],
@@ -568,19 +610,13 @@ pub fn solve_harman_lp(
 
     // Find three linearly independent active constraints whose dual solution is
     // nonnegative.
-    let active: Vec<usize> = rows
-        .iter()
-        .zip(&rhs)
-        .enumerate()
-        .filter_map(|(index, (row, bound))| {
-            let value = dot(row, &primal).ok()?;
-            if value.checked_cmp(*bound).ok() == Some(Ordering::Equal) {
-                Some(index)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let mut active: Vec<usize> = Vec::new();
+    for (index, (row, bound)) in rows.iter().zip(&rhs).enumerate() {
+        let value = dot(row, &primal)?;
+        if value.checked_cmp(*bound)? == Ordering::Equal {
+            active.push(index);
+        }
+    }
     let mut dual_certificate: Option<Vec<Rational>> = None;
     for left in 0..active.len() {
         for middle in (left + 1)..active.len() {
@@ -649,8 +685,16 @@ pub fn solve_harman_lp(
         theta,
         alpha1,
         alpha2,
+        finite_relaxation_optimum: primal_objective,
+        search_best_objective: primal_objective,
+        general_trivial_upper_bound: Rational::ONE,
         certificate,
         discretization_error_bound: Rational::ZERO,
+        enumerated_vertices,
+        search_exhausted: true,
+        optimality_scope:
+            "exact vertex enumeration over the bounded 3-variable relaxation; not a general number-theory upper bound"
+                .to_string(),
     })
 }
 
@@ -673,6 +717,11 @@ mod tests {
         assert!(Rational::parse("1/0").is_err());
         assert!(Rational::parse("abc").is_err());
         assert_eq!(r("2/4").to_string(), "1/2");
+        assert_eq!(Rational::new(i128::MIN, 1).unwrap().num(), i128::MIN);
+        assert!(Rational::new(i128::MIN, -1).is_err());
+        assert!(Rational::parse("--1.5").is_err());
+        assert!(Rational::parse("+-1.5").is_err());
+        assert!(Rational::parse("1.2.3").is_err());
     }
 
     #[test]
@@ -684,6 +733,22 @@ mod tests {
             solution.certificate.dual_objective
         );
         assert_eq!(solution.discretization_error_bound, Rational::ZERO);
+        // Hand-computable optimum: x = (1/2, 1/2, 0), dual y = (2/3, 1/3, 0, 0, 0, 0, 1/6).
+        assert_eq!(
+            solution.certificate.primal,
+            vec![r("1/2"), r("1/2"), r("0")]
+        );
+        assert_eq!(
+            solution.certificate.dual,
+            vec![r("2/3"), r("1/3"), r("0"), r("0"), r("0"), r("0"), r("1/6")]
+        );
+        assert_eq!(solution.certificate.primal_objective, r("5/6"));
+        assert_eq!(solution.finite_relaxation_optimum, r("5/6"));
+        assert_eq!(solution.search_best_objective, r("5/6"));
+        assert_eq!(solution.general_trivial_upper_bound, Rational::ONE);
+        assert_eq!(solution.enumerated_vertices, 35);
+        assert!(solution.search_exhausted);
+        assert!(solution.optimality_scope.contains("not a general"));
         let again = solve_harman_lp(r("1/2"), r("1/3"), r("1/2")).unwrap();
         assert_eq!(solution.certificate, again.certificate);
         let json = solution.to_json();
@@ -723,6 +788,14 @@ mod tests {
         let mut negative_error = solution.certificate.clone();
         negative_error.discretization_error_bound = r("-1/100");
         assert!(verify_dual_certificate(&negative_error).is_err());
+
+        let mut bad_constraint = solution.certificate.clone();
+        bad_constraint.constraint_matrix[0][0] = r("2/1");
+        assert!(verify_dual_certificate(&bad_constraint).is_err());
+
+        let mut bad_rhs = solution.certificate.clone();
+        bad_rhs.rhs[0] = r("1/2");
+        assert!(verify_dual_certificate(&bad_rhs).is_err());
     }
 
     #[test]

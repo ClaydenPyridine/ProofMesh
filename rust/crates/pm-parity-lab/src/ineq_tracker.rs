@@ -5,6 +5,7 @@ use crate::harman_opt::Rational;
 use crate::json::Json;
 use crate::{LabError, LabResult};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReachabilityTier {
@@ -202,6 +203,7 @@ pub struct AnalyticTarget {
     pub theta: Rational,
     pub log_power: Rational,
     pub required_theta: Option<Rational>,
+    pub required_log_power: Option<Rational>,
 }
 
 impl AnalyticTarget {
@@ -211,11 +213,17 @@ impl AnalyticTarget {
             theta,
             log_power,
             required_theta: None,
+            required_log_power: None,
         }
     }
 
     pub fn with_required_theta(mut self, required: Rational) -> Self {
         self.required_theta = Some(required);
+        self
+    }
+
+    pub fn with_required_log_power(mut self, required: Rational) -> Self {
+        self.required_log_power = Some(required);
         self
     }
 
@@ -231,6 +239,12 @@ impl AnalyticTarget {
             (
                 "required_theta",
                 self.required_theta
+                    .map(|value| value.to_json())
+                    .unwrap_or(Json::Null),
+            ),
+            (
+                "required_log_power",
+                self.required_log_power
                     .map(|value| value.to_json())
                     .unwrap_or(Json::Null),
             ),
@@ -314,6 +328,13 @@ pub struct DerivationReport {
     pub bottleneck_reasons: Vec<String>,
     pub blocked_suggestions: Vec<BlockedRuleSuggestion>,
     pub explored_states: usize,
+    pub pruned_transitions: usize,
+    pub shortest_path_length: Option<usize>,
+    pub shortest_path_count: usize,
+    pub node_budget: usize,
+    pub node_budget_exhausted: bool,
+    pub exhausted: bool,
+    pub stop_reason: Option<String>,
     pub max_depth: usize,
     pub rule_library: Vec<String>,
 }
@@ -365,6 +386,33 @@ impl DerivationReport {
                 ),
             ),
             ("explored_states", Json::Int(self.explored_states as i64)),
+            (
+                "pruned_transitions",
+                Json::Int(self.pruned_transitions as i64),
+            ),
+            (
+                "shortest_path_length",
+                self.shortest_path_length
+                    .map(|value| Json::Int(value as i64))
+                    .unwrap_or(Json::Null),
+            ),
+            (
+                "shortest_path_count",
+                Json::Int(self.shortest_path_count as i64),
+            ),
+            ("node_budget", Json::Int(self.node_budget as i64)),
+            (
+                "node_budget_exhausted",
+                Json::Bool(self.node_budget_exhausted),
+            ),
+            ("exhausted", Json::Bool(self.exhausted)),
+            (
+                "stop_reason",
+                self.stop_reason
+                    .as_ref()
+                    .map(|value| Json::String(value.clone()))
+                    .unwrap_or(Json::Null),
+            ),
             ("max_depth", Json::Int(self.max_depth as i64)),
             (
                 "rule_library",
@@ -440,81 +488,96 @@ fn record_blocked(blocked: &mut Vec<BlockedRuleSuggestion>, rule: AnalyticRule, 
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn explore(
-    available_rules: &[AnalyticRule],
-    max_depth: usize,
-    current: &Exponent,
-    steps: &mut Vec<AppliedStep>,
-    constant_factor: u64,
-    best: &mut Option<(Vec<AppliedStep>, Exponent, [Rational; 2])>,
-    blocked: &mut Vec<BlockedRuleSuggestion>,
-    explored_states: &mut usize,
-) -> LabResult<()> {
-    *explored_states += 1;
-    if steps.len() >= max_depth {
-        return Ok(());
+pub const DEFAULT_DERIVATION_NODE_BUDGET: usize = 4096;
+
+#[derive(Clone)]
+struct FrontierState {
+    exponent: Exponent,
+    count: usize,
+    sample_path: Vec<AppliedStep>,
+}
+
+fn state_key(exponent: &Exponent) -> String {
+    format!(
+        "{}/{}|{}/{}",
+        exponent.theta.num(),
+        exponent.theta.den(),
+        exponent.log_power.num(),
+        exponent.log_power.den()
+    )
+}
+
+fn derivation_better(
+    target: &AnalyticTarget,
+    candidate: &Exponent,
+    candidate_depth: usize,
+    best: &Exponent,
+    best_depth: usize,
+) -> LabResult<bool> {
+    if !state_matches_required(target, candidate)? {
+        return Ok(false);
     }
-    for rule in available_rules {
-        let spec = rule_spec(*rule);
-        if let Some(maximum) = spec.max_input_theta {
-            if current
-                .theta
-                .checked_cmp(maximum)
-                .map_err(LabError::Invalid)?
-                == Ordering::Greater
-            {
-                record_blocked(
-                    blocked,
-                    *rule,
-                    format!(
-                        "current theta {} exceeds the applicable bound; theta = {} is not enough for this route",
-                        current.theta, maximum
-                    ),
-                );
-                continue;
-            }
-        }
-        let next = add_exponents(current, spec.delta_theta, spec.delta_log)?;
-        let theta_loss = positive_part(spec.delta_theta);
-        let log_loss = positive_part(spec.delta_log);
-        let step = AppliedStep {
-            rule: rule.label(),
-            before: current.clone(),
-            after: next.clone(),
-            theta_loss,
-            log_loss,
-            constant_factor: spec.constant_factor,
-            replacement_suggestion: spec.replacement_suggestion.clone(),
-            missing_lemma: spec.missing_lemma.clone(),
-            missing_tier: spec.missing_tier,
-        };
-        let next_constant = constant_factor.saturating_mul(u64::from(spec.constant_factor));
-        steps.push(step);
-        let candidate_score = [next.theta, next.log_power];
-        let should_take = match best {
-            None => true,
-            Some((_, _, score)) => score_less(&(candidate_score, steps.len()), &(*score, 0))?,
-        };
-        if should_take {
-            let mut candidate_steps = steps.clone();
-            let mut final_steps = Vec::with_capacity(candidate_steps.len());
-            final_steps.append(&mut candidate_steps);
-            *best = Some((final_steps, next.clone(), candidate_score));
-        }
-        explore(
-            available_rules,
-            max_depth,
-            &next,
-            steps,
-            next_constant,
-            best,
-            blocked,
-            explored_states,
-        )?;
-        steps.pop();
+    if !state_matches_required(target, best)? {
+        return Ok(true);
     }
-    Ok(())
+    if target.required_theta.is_some() && target.required_log_power.is_some() {
+        return Ok(candidate_depth < best_depth);
+    }
+    if let Some(required) = &target.required_theta {
+        if candidate
+            .theta
+            .checked_cmp(*required)
+            .map_err(LabError::Invalid)?
+            != Ordering::Equal
+        {
+            return Ok(false);
+        }
+        if best
+            .theta
+            .checked_cmp(*required)
+            .map_err(LabError::Invalid)?
+            != Ordering::Equal
+        {
+            return Ok(true);
+        }
+        return match candidate
+            .log_power
+            .checked_cmp(best.log_power)
+            .map_err(LabError::Invalid)?
+        {
+            Ordering::Less => Ok(true),
+            Ordering::Greater => Ok(false),
+            Ordering::Equal => Ok(candidate_depth < best_depth),
+        };
+    }
+    score_less(
+        &([candidate.theta, candidate.log_power], candidate_depth),
+        &([best.theta, best.log_power], best_depth),
+    )
+}
+
+fn state_matches_required(target: &AnalyticTarget, exponent: &Exponent) -> LabResult<bool> {
+    if let Some(required) = &target.required_theta {
+        if exponent
+            .theta
+            .checked_cmp(*required)
+            .map_err(LabError::Invalid)?
+            != Ordering::Equal
+        {
+            return Ok(false);
+        }
+    }
+    if let Some(required) = &target.required_log_power {
+        if exponent
+            .log_power
+            .checked_cmp(*required)
+            .map_err(LabError::Invalid)?
+            != Ordering::Equal
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Bounded deterministic derivation search over the analytic rule library.
@@ -523,41 +586,175 @@ pub fn search_analytic_derivations(
     available_rules: &[AnalyticRule],
     max_depth: usize,
 ) -> LabResult<DerivationReport> {
+    search_analytic_derivations_with_budget(
+        target,
+        available_rules,
+        max_depth,
+        DEFAULT_DERIVATION_NODE_BUDGET,
+    )
+}
+
+/// Bounded derivation search with an explicit state-expansion node budget.
+/// States are deduplicated by exact rational exponent and expanded at their
+/// shortest depth first; longer revisits are pruned.  A node-budget stop is
+/// reported explicitly and never means that no candidate exists.
+pub fn search_analytic_derivations_with_budget(
+    target: &AnalyticTarget,
+    available_rules: &[AnalyticRule],
+    max_depth: usize,
+    node_budget: usize,
+) -> LabResult<DerivationReport> {
     if max_depth > 6 {
         return Err(LabError::Invalid(
             "inequality derivation max_depth must be <= 6".into(),
         ));
     }
     let start = target.exponent();
-    let mut best: Option<(Vec<AppliedStep>, Exponent, [Rational; 2])> = None;
-    let mut blocked_suggestions = Vec::new();
+    let mut frontier: BTreeMap<String, FrontierState> = BTreeMap::new();
+    frontier.insert(
+        state_key(&start),
+        FrontierState {
+            exponent: start.clone(),
+            count: 1,
+            sample_path: Vec::new(),
+        },
+    );
+    let mut seen_depth: BTreeMap<String, usize> = BTreeMap::new();
+    let mut best: Option<(Vec<AppliedStep>, Exponent, usize, usize)> = None;
+    let mut blocked_suggestions: Vec<BlockedRuleSuggestion> = Vec::new();
     let mut explored_states = 0usize;
-    let mut steps = Vec::new();
-    explore(
-        available_rules,
-        max_depth,
-        &start,
-        &mut steps,
-        1,
-        &mut best,
-        &mut blocked_suggestions,
-        &mut explored_states,
-    )?;
+    let mut pruned_transitions = 0usize;
+    let mut node_budget_exhausted = false;
+    let mut frontier_exhausted = false;
+
+    for depth in 1..=max_depth {
+        let mut next: BTreeMap<String, FrontierState> = BTreeMap::new();
+        let mut budget_stopped_here = false;
+        for state in frontier.values() {
+            if explored_states >= node_budget {
+                node_budget_exhausted = true;
+                budget_stopped_here = true;
+                break;
+            }
+            explored_states += 1;
+            let current = &state.exponent;
+            for rule in available_rules {
+                let spec = rule_spec(*rule);
+                if let Some(maximum) = spec.max_input_theta {
+                    if current
+                        .theta
+                        .checked_cmp(maximum)
+                        .map_err(LabError::Invalid)?
+                        == Ordering::Greater
+                    {
+                        record_blocked(
+                            &mut blocked_suggestions,
+                            *rule,
+                            format!(
+                                "current theta {} exceeds the applicable bound; theta = {} is not enough for this route",
+                                current.theta, maximum
+                            ),
+                        );
+                        continue;
+                    }
+                }
+                let next_exponent = add_exponents(current, spec.delta_theta, spec.delta_log)?;
+                let key = state_key(&next_exponent);
+                if seen_depth.contains_key(&key) {
+                    pruned_transitions += 1;
+                    continue;
+                }
+                let step = AppliedStep {
+                    rule: rule.label(),
+                    before: current.clone(),
+                    after: next_exponent.clone(),
+                    theta_loss: positive_part(spec.delta_theta),
+                    log_loss: positive_part(spec.delta_log),
+                    constant_factor: spec.constant_factor,
+                    replacement_suggestion: spec.replacement_suggestion.clone(),
+                    missing_lemma: spec.missing_lemma.clone(),
+                    missing_tier: spec.missing_tier,
+                };
+                if let Some(existing) = next.get_mut(&key) {
+                    existing.count = existing.count.saturating_add(state.count);
+                    continue;
+                }
+                let mut sample_path = state.sample_path.clone();
+                sample_path.push(step);
+                next.insert(
+                    key,
+                    FrontierState {
+                        exponent: next_exponent,
+                        count: state.count,
+                        sample_path,
+                    },
+                );
+            }
+        }
+        if budget_stopped_here {
+            break;
+        }
+        for state in next.values() {
+            let eligible = state_matches_required(target, &state.exponent)?;
+            if !eligible {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some((_, best_exponent, best_depth, _)) => {
+                    derivation_better(target, &state.exponent, depth, best_exponent, *best_depth)?
+                }
+            };
+            if better {
+                best = Some((
+                    state.sample_path.clone(),
+                    state.exponent.clone(),
+                    depth,
+                    state.count,
+                ));
+            }
+        }
+        for key in next.keys() {
+            seen_depth.insert(key.clone(), depth);
+        }
+        if next.is_empty() {
+            frontier_exhausted = true;
+            break;
+        }
+        frontier = next;
+    }
+
+    let (best_derivation, final_exponent, shortest_path_length, shortest_path_count) =
+        if let Some((derivation, exponent, depth, count)) = best {
+            (derivation, exponent, Some(depth), count)
+        } else {
+            (Vec::new(), start, None, 0)
+        };
+    let mut constant_factor: u64 = 1;
+    for step in &best_derivation {
+        constant_factor = constant_factor.saturating_mul(u64::from(step.constant_factor));
+    }
+    let stop_reason = if node_budget_exhausted {
+        Some("node_budget_exhausted".to_string())
+    } else if available_rules.is_empty() {
+        Some("no_available_rules".to_string())
+    } else if shortest_path_length.is_none() {
+        if !blocked_suggestions.is_empty() {
+            Some("all_rules_blocked".to_string())
+        } else {
+            Some("no_derivation_found".to_string())
+        }
+    } else if frontier_exhausted {
+        Some("frontier_exhausted".to_string())
+    } else {
+        Some("max_depth_reached".to_string())
+    };
+    let exhausted = !node_budget_exhausted;
     blocked_suggestions.sort_by(|left, right| {
         left.rule
             .cmp(&right.rule)
             .then_with(|| left.reason.cmp(&right.reason))
     });
-    let (best_derivation, final_exponent, constant_factor) =
-        if let Some((derivation, exponent, _)) = best {
-            let mut factor: u64 = 1;
-            for step in &derivation {
-                factor = factor.saturating_mul(u64::from(step.constant_factor));
-            }
-            (derivation, exponent, factor)
-        } else {
-            (Vec::new(), start, 1)
-        };
     let mut bottleneck_index: Option<usize> = None;
     let mut bottleneck_step: Option<AppliedStep> = None;
     for (index, step) in best_derivation.iter().enumerate() {
@@ -616,6 +813,13 @@ pub fn search_analytic_derivations(
         bottleneck_reasons,
         blocked_suggestions,
         explored_states,
+        pruned_transitions,
+        shortest_path_length,
+        shortest_path_count,
+        node_budget,
+        node_budget_exhausted,
+        exhausted,
+        stop_reason,
         max_depth,
         rule_library: available_rules.iter().map(|rule| rule.label()).collect(),
     })
@@ -709,7 +913,61 @@ mod tests {
             search_analytic_derivations(&target, &[AnalyticRule::BombieriVinogradov], 1).unwrap();
         assert_eq!(report.best_derivation.len(), 1);
         assert_eq!(report.final_exponent.theta, r(1, 4));
-        assert_eq!(report.explored_states, 2);
+        assert_eq!(report.explored_states, 1);
+        assert_eq!(report.shortest_path_length, Some(1));
+        assert_eq!(report.shortest_path_count, 1);
         assert!(report.blocked_suggestions.is_empty());
+        assert_eq!(report.stop_reason.as_deref(), Some("max_depth_reached"));
+    }
+
+    #[test]
+    fn two_shortest_equal_score_paths_are_counted_and_longer_paths_are_ignored() {
+        let target = AnalyticTarget::new("tie_break_target", r(1, 1), r(0, 1))
+            .with_required_theta(r(3, 2))
+            .with_required_log_power(r(1, 2));
+        let rules = [
+            AnalyticRule::CauchySchwarz,
+            AnalyticRule::Holder(2, 2),
+            AnalyticRule::Holder(4, 2),
+            AnalyticRule::LargeSieve,
+            AnalyticRule::VaughanSplit(2, 3),
+        ];
+        let report = search_analytic_derivations(&target, &rules, 2).unwrap();
+        assert_eq!(report.best_derivation.len(), 1);
+        assert_eq!(report.final_exponent.theta, r(3, 2));
+        assert_eq!(report.final_exponent.log_power, r(1, 2));
+        assert_eq!(report.shortest_path_length, Some(1));
+        assert_eq!(report.shortest_path_count, 2);
+        assert!(report.best_derivation[0].rule == "CauchySchwarz");
+        assert!(report.pruned_transitions > 0);
+        assert_eq!(report.stop_reason.as_deref(), Some("max_depth_reached"));
+    }
+
+    #[test]
+    fn high_branching_budget_and_repeated_states_are_bounded() {
+        let target = AnalyticTarget::new("branching_target", r(1, 2), r(0, 1));
+        let bounded =
+            search_analytic_derivations_with_budget(&target, &AnalyticRule::ALL, 6, 4).unwrap();
+        assert!(bounded.node_budget_exhausted);
+        assert!(!bounded.exhausted);
+        assert_eq!(
+            bounded.stop_reason.as_deref(),
+            Some("node_budget_exhausted")
+        );
+        assert!(bounded.explored_states <= 4);
+        assert_eq!(bounded.node_budget, 4);
+
+        let cyclic = search_analytic_derivations(
+            &target,
+            &[
+                AnalyticRule::VaughanSplit(2, 3),
+                AnalyticRule::CauchySchwarz,
+            ],
+            3,
+        )
+        .unwrap();
+        assert!(cyclic.pruned_transitions > 0);
+        assert!(cyclic.explored_states < 20);
+        assert!(cyclic.shortest_path_length.is_some());
     }
 }

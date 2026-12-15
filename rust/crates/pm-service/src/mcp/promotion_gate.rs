@@ -5,7 +5,8 @@
 //! 335 index rows).  Only `FALSE`/`BARRIER` hits are marked as blocking red
 //! flags; every promotion decision is deterministic and offline.
 
-use serde_json::{json, Value};
+use super::signatures::contains_local_path;
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -298,23 +299,64 @@ fn is_stopword(token: &str) -> bool {
     )
 }
 
-fn tokenize_route_text(text: &str) -> BTreeSet<String> {
+fn tokenize_text(text: &str, filter_stopwords: bool) -> BTreeSet<String> {
     let mut tokens = BTreeSet::new();
     let mut current = String::new();
     for ch in text.chars() {
         if ch.is_ascii_alphanumeric() {
             current.push(ch.to_ascii_lowercase());
         } else if !current.is_empty() {
-            if current.len() >= 3 && !is_stopword(&current) {
+            if current.len() >= 3 && (!filter_stopwords || !is_stopword(&current)) {
                 tokens.insert(current.clone());
             }
             current.clear();
         }
     }
-    if current.len() >= 3 && !is_stopword(&current) {
+    if current.len() >= 3 && (!filter_stopwords || !is_stopword(&current)) {
         tokens.insert(current);
     }
     tokens
+}
+
+fn tokenize_route_text(text: &str) -> BTreeSet<String> {
+    tokenize_text(text, true)
+}
+
+fn extract_barrier_ids(text: &str) -> BTreeSet<String> {
+    let bytes = text.as_bytes();
+    let mut ids = BTreeSet::new();
+    let mut index = 0usize;
+    while index + 4 < bytes.len() {
+        if !matches!(bytes[index], b'F' | b'f') || bytes[index + 1] != b'-' {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let mut segment_end = start + 2;
+        while segment_end < bytes.len() && bytes[segment_end].is_ascii_alphanumeric() {
+            segment_end += 1;
+        }
+        if before_ok
+            && segment_end > start + 2
+            && segment_end + 1 < bytes.len()
+            && bytes[segment_end] == b'-'
+            && bytes[segment_end + 1].is_ascii_digit()
+        {
+            let mut end = segment_end + 1;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if after_ok {
+                ids.insert(String::from_utf8_lossy(&bytes[start..end]).to_ascii_uppercase());
+            }
+            index = end.max(index + 1);
+        } else {
+            index += 1;
+        }
+    }
+    ids
 }
 
 #[derive(Clone, Debug, Default)]
@@ -344,6 +386,59 @@ impl RouteBarrierQuery {
         }
         needles
     }
+
+    fn ids(&self) -> BTreeSet<String> {
+        let mut ids = extract_barrier_ids(&self.query);
+        if let Some(family_id) = &self.family_id {
+            ids.extend(extract_barrier_ids(family_id));
+        }
+        for missing in &self.missing_inputs {
+            ids.extend(extract_barrier_ids(missing));
+        }
+        ids
+    }
+}
+
+fn entry_scope_text(entry: &FailureLedgerEntry) -> String {
+    format!("{} {}", entry.name, entry.keywords).to_ascii_lowercase()
+}
+
+fn entry_parity_scope(entry: &FailureLedgerEntry) -> BTreeSet<&'static str> {
+    let text = entry_scope_text(entry);
+    let mut scope = BTreeSet::new();
+    if text.contains("parity-blind") || text.contains("parity blind") {
+        scope.insert("parity_blind");
+    }
+    if text.contains("reflected") || text.contains("mobius") || text.contains("liouville") {
+        scope.insert("breaks_reflected_hN");
+    }
+    if text.contains("bilinear")
+        || text.contains("type ii")
+        || text.contains("vaughan")
+        || text.contains("harman")
+        || text.contains("buchstab")
+    {
+        scope.insert("harman_type_ii");
+    }
+    if text.contains("level of distribution")
+        || text.contains("bombieri")
+        || text.contains("large sieve")
+    {
+        scope.insert("level_of_dist_gt_half");
+    }
+    if text.contains("fixed-shift") || text.contains("fixed shift") {
+        scope.insert("breaks_fixed_shift");
+    }
+    scope
+}
+
+fn entry_shift_scope(entry: &FailureLedgerEntry) -> BTreeSet<&'static str> {
+    let text = entry_scope_text(entry);
+    let mut scope = BTreeSet::new();
+    if text.contains("fixed-shift") || text.contains("fixed shift") {
+        scope.insert("fixed_h");
+    }
+    scope
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,8 +475,12 @@ impl BarrierHit {
 #[derive(Clone, Debug)]
 pub struct BarrierRadarReport {
     pub query_terms: Vec<String>,
+    pub query_ids: Vec<String>,
     pub scanned_entries: usize,
     pub blocking_entries: usize,
+    pub filtered_out_by_scope: usize,
+    pub parity_class: Option<String>,
+    pub shift_regime: Option<String>,
     pub barrier_hits: Vec<BarrierHit>,
     pub red_flag: bool,
     pub ledger_source: String,
@@ -392,8 +491,12 @@ impl BarrierRadarReport {
     pub fn to_json(&self) -> Value {
         json!({
             "query_terms": self.query_terms,
+            "query_ids": self.query_ids,
             "scanned_entries": self.scanned_entries,
             "blocking_entries": self.blocking_entries,
+            "filtered_out_by_scope": self.filtered_out_by_scope,
+            "parity_class": self.parity_class,
+            "shift_regime": self.shift_regime,
             "barrier_hits": self.barrier_hits.iter().map(BarrierHit::to_json).collect::<Vec<_>>(),
             "red_flag": self.red_flag,
             "ledger_source": self.ledger_source,
@@ -411,41 +514,69 @@ pub fn check_route_barriers(
     ledger: &FailureLedgerSnapshot,
 ) -> BarrierRadarReport {
     let needles = query.needles();
-    let query_terms: Vec<String> = needles.iter().cloned().collect();
+    let query_ids = query.ids();
+    let query_terms: Vec<String> = needles
+        .iter()
+        .cloned()
+        .chain(query_ids.iter().cloned())
+        .collect();
     let mut scored: Vec<(usize, BarrierHit)> = Vec::new();
     let mut blocking_entries = 0usize;
+    let mut filtered_out_by_scope = 0usize;
     for entry in &ledger.entries {
         if entry.is_blocking() {
             blocking_entries += 1;
         }
-        let haystack = format!(
+        let mut in_scope = true;
+        if let Some(parity_class) = &query.parity_class {
+            let scope = entry_parity_scope(entry);
+            if !scope.is_empty() && !scope.contains(parity_class.as_str()) {
+                in_scope = false;
+            }
+        }
+        if in_scope {
+            if let Some(shift_regime) = &query.shift_regime {
+                let scope = entry_shift_scope(entry);
+                if !scope.is_empty() && !scope.contains(shift_regime.as_str()) {
+                    in_scope = false;
+                }
+            }
+        }
+        if !in_scope {
+            filtered_out_by_scope += 1;
+            continue;
+        }
+        let haystack_text = format!(
             "{} {} {} {}",
-            entry.id.to_ascii_lowercase(),
-            entry.name.to_ascii_lowercase(),
-            entry.tags.join(" ").to_ascii_lowercase(),
+            entry.id,
+            entry.name,
+            entry.tags.join(" "),
             entry.keywords
         );
+        let haystack_tokens = tokenize_text(&haystack_text, false);
         let matched_terms: Vec<String> = needles
             .iter()
-            .filter(|needle| haystack.contains(needle.as_str()))
+            .filter(|needle| haystack_tokens.contains(*needle))
             .cloned()
             .collect();
-        let id_exact = needles.contains(&entry.id.to_ascii_lowercase());
-        let strong = format!(
-            "{} {} {}",
-            entry.id.to_ascii_lowercase(),
-            entry.name.to_ascii_lowercase(),
-            entry.tags.join(" ").to_ascii_lowercase()
-        );
+        let id_exact = query_ids.contains(&entry.id.to_ascii_uppercase());
+        let strong_tokens = tokenize_text(&format!("{} {}", entry.id, entry.name), false);
         let strong_match = matched_terms
             .iter()
-            .any(|term| strong.contains(term.as_str()));
+            .any(|term| strong_tokens.contains(term));
         if !id_exact && (matched_terms.len() < 2 || !strong_match) {
             continue;
         }
         if !entry.is_blocking() {
             continue;
         }
+        let matched_terms = if id_exact {
+            let mut with_id = vec![entry.id.clone()];
+            with_id.extend(matched_terms);
+            with_id
+        } else {
+            matched_terms
+        };
         let blocking = true;
         let hit = BarrierHit {
             id: entry.id.clone(),
@@ -475,8 +606,12 @@ pub fn check_route_barriers(
     let red_flag = !barrier_hits.is_empty();
     BarrierRadarReport {
         query_terms,
+        query_ids: query_ids.into_iter().collect(),
         scanned_entries: ledger.entry_count,
         blocking_entries,
+        filtered_out_by_scope,
+        parity_class: query.parity_class.clone(),
+        shift_regime: query.shift_regime.clone(),
         barrier_hits,
         red_flag,
         ledger_source: ledger.source_repo.clone(),
@@ -508,6 +643,151 @@ pub struct PromotionCandidate {
     pub lean_reduction_skeleton: Option<String>,
     pub route_description: Option<String>,
     pub missing_inputs: Vec<MissingInputSpec>,
+}
+
+fn read_required_string(
+    object: &Map<String, Value>,
+    field: &str,
+    reason_prefix: &str,
+    reasons: &mut Vec<String>,
+) -> Option<String> {
+    match object.get(field) {
+        None => {
+            reasons.push(format!("missing_{reason_prefix}{field}"));
+            None
+        }
+        Some(Value::Null) => {
+            reasons.push(format!("null_{reason_prefix}{field}"));
+            None
+        }
+        Some(Value::String(text)) if text.trim().is_empty() => {
+            reasons.push(format!("empty_{reason_prefix}{field}"));
+            None
+        }
+        Some(Value::String(text)) => Some(text.trim().to_string()),
+        Some(_) => {
+            reasons.push(format!("invalid_{reason_prefix}{field}"));
+            None
+        }
+    }
+}
+
+fn read_optional_string(
+    object: &Map<String, Value>,
+    field: &str,
+    reason_prefix: &str,
+    reasons: &mut Vec<String>,
+) -> Option<String> {
+    match object.get(field) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.trim().is_empty() => {
+            reasons.push(format!("empty_{reason_prefix}{field}"));
+            None
+        }
+        Some(Value::String(text)) => Some(text.trim().to_string()),
+        Some(_) => {
+            reasons.push(format!("invalid_{reason_prefix}{field}"));
+            None
+        }
+    }
+}
+
+fn read_required_bool(
+    object: &Map<String, Value>,
+    field: &str,
+    reason_prefix: &str,
+    reasons: &mut Vec<String>,
+) -> Option<bool> {
+    match object.get(field) {
+        None => {
+            reasons.push(format!("missing_{reason_prefix}{field}"));
+            None
+        }
+        Some(Value::Null) => {
+            reasons.push(format!("null_{reason_prefix}{field}"));
+            None
+        }
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => {
+            reasons.push(format!("invalid_{reason_prefix}{field}"));
+            None
+        }
+    }
+}
+
+/// Parse a promotion candidate JSON object into the typed gate input.  Missing
+/// fields, empty/null strings, unknown tiers and contradictory isolation flags
+/// are returned as stable machine-readable reason codes instead of being
+/// guessed or silently defaulted.
+pub fn parse_promotion_candidate(raw: &str) -> Result<PromotionCandidate, Vec<String>> {
+    let value: Value =
+        serde_json::from_str(raw).map_err(|error| vec![format!("invalid_json: {error}")])?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| vec!["candidate_must_be_object".to_string()])?;
+    let mut reasons: Vec<String> = Vec::new();
+    let candidate_id = read_required_string(object, "candidate_id", "", &mut reasons);
+    let family_id = read_required_string(object, "family_id", "", &mut reasons);
+    let parity_class = read_required_string(object, "parity_class", "", &mut reasons);
+    let shift_regime = read_optional_string(object, "shift_regime", "", &mut reasons);
+    let representation_kind = read_optional_string(object, "representation_kind", "", &mut reasons);
+    let source_sha256 = read_required_string(object, "source_sha256", "", &mut reasons);
+    let config_sha256 = read_required_string(object, "config_sha256", "", &mut reasons);
+    let report_sha256 = read_required_string(object, "report_sha256", "", &mut reasons);
+    let lean_reduction_skeleton =
+        read_optional_string(object, "lean_reduction_skeleton", "", &mut reasons);
+    let route_description = read_optional_string(object, "route_description", "", &mut reasons);
+
+    let mut missing_inputs = Vec::new();
+    match object.get("missing_inputs") {
+        None => reasons.push("missing_missing_inputs".to_string()),
+        Some(Value::Null) => reasons.push("null_missing_inputs".to_string()),
+        Some(Value::Array(items)) => {
+            for (index, item) in items.iter().enumerate() {
+                let prefix = format!("missing_inputs[{index}].");
+                let Some(item) = item.as_object() else {
+                    reasons.push(format!("invalid_{prefix}item"));
+                    continue;
+                };
+                let text = read_required_string(item, "text", &prefix, &mut reasons);
+                let tier_raw = read_required_string(item, "tier", &prefix, &mut reasons);
+                let isolated = read_required_bool(item, "isolated", &prefix, &mut reasons);
+                let tier = tier_raw.as_deref().and_then(ReachabilityTier::parse);
+                if tier_raw.is_some() && tier.is_none() {
+                    reasons.push(format!("unknown_{prefix}tier"));
+                }
+                if let (Some(tier), Some(isolated)) = (tier, isolated) {
+                    if isolated && tier != ReachabilityTier::R2OpenOrUnprovedConjecture {
+                        reasons.push(format!("contradictory_{prefix}isolation"));
+                    }
+                }
+                missing_inputs.push(MissingInputSpec {
+                    text: text.unwrap_or_default(),
+                    tier: tier.unwrap_or(ReachabilityTier::InsufficientEvidence),
+                    isolated: isolated.unwrap_or(false),
+                });
+            }
+        }
+        Some(_) => reasons.push("invalid_missing_inputs".to_string()),
+    }
+    if !reasons.is_empty() {
+        reasons.sort();
+        reasons.dedup();
+        return Err(reasons);
+    }
+    Ok(PromotionCandidate {
+        candidate_id: candidate_id.unwrap_or_default(),
+        family_id: family_id.unwrap_or_default(),
+        parity_class: parity_class.unwrap_or_default(),
+        shift_regime,
+        representation_kind,
+        source_sha256,
+        config_sha256,
+        report_sha256,
+        lean_reduction_skeleton,
+        route_description,
+        missing_inputs,
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -568,6 +848,22 @@ pub fn evaluate_promotion_candidate(
     if candidate.candidate_id.trim().is_empty() {
         reasons.push("missing_candidate_id".to_string());
     }
+    if contains_local_path(&candidate.candidate_id)
+        || candidate
+            .route_description
+            .as_deref()
+            .is_some_and(contains_local_path)
+        || candidate
+            .lean_reduction_skeleton
+            .as_deref()
+            .is_some_and(contains_local_path)
+        || candidate
+            .missing_inputs
+            .iter()
+            .any(|missing| contains_local_path(&missing.text))
+    {
+        reasons.push("local_path_in_candidate".to_string());
+    }
     if !valid_family_id(&candidate.family_id) {
         reasons.push("invalid_family_id".to_string());
     } else if active_task_family_ids.contains(&candidate.family_id) {
@@ -611,6 +907,12 @@ pub fn evaluate_promotion_candidate(
     let mut has_r2 = false;
     let mut has_r1 = false;
     for missing in &candidate.missing_inputs {
+        if missing.text.trim().is_empty() {
+            reasons.push("empty_missing_input_text".to_string());
+        }
+        if missing.isolated && missing.tier != ReachabilityTier::R2OpenOrUnprovedConjecture {
+            reasons.push("contradictory_isolated_non_r2_missing_input".to_string());
+        }
         match missing.tier {
             ReachabilityTier::R2OpenOrUnprovedConjecture => {
                 has_r2 = true;
@@ -619,7 +921,10 @@ pub fn evaluate_promotion_candidate(
                 }
             }
             ReachabilityTier::R1KnownLocalReduction => has_r1 = true,
-            ReachabilityTier::R0ClassicalEstablished | ReachabilityTier::InsufficientEvidence => {}
+            ReachabilityTier::R0ClassicalEstablished => {}
+            ReachabilityTier::InsufficientEvidence => {
+                reasons.push("insufficient_evidence_missing_input".to_string());
+            }
         }
     }
     let mut query = RouteBarrierQuery {
@@ -714,7 +1019,7 @@ mod tests {
             missing_inputs: vec![MissingInputSpec {
                 text: "Classical Finset cardinality lemma".to_string(),
                 tier: ReachabilityTier::R0ClassicalEstablished,
-                isolated: true,
+                isolated: false,
             }],
         }
     }
@@ -838,5 +1143,168 @@ mod tests {
             assert_eq!(ReachabilityTier::parse(tier.as_str()), Some(tier));
         }
         assert!(ReachabilityTier::parse("R9").is_none());
+    }
+
+    fn custom_entry(id: &str, name: &str, keywords: &str, status: &str) -> FailureLedgerEntry {
+        FailureLedgerEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            track: "single-n".to_string(),
+            status: status.to_string(),
+            tags: Vec::new(),
+            keywords: keywords.to_string(),
+        }
+    }
+
+    #[test]
+    fn barrier_radar_uses_exact_ids_whole_tokens_and_applicability_scope() {
+        let ledger = default_failure_ledger();
+        let direct = check_route_barriers(&RouteBarrierQuery::new("F-SN-010"), ledger);
+        assert!(direct.red_flag);
+        assert!(direct.barrier_hits.iter().any(|hit| hit.id == "F-SN-010"));
+        assert!(direct.barrier_hits.iter().all(|hit| hit.id == "F-SN-010"));
+        assert!(direct.query_ids.iter().any(|id| id == "F-SN-010"));
+
+        let custom = FailureLedgerSnapshot {
+            source_repo: "test".to_string(),
+            pinned_commit: "0".repeat(40),
+            entry_count: 3,
+            entries: vec![
+                custom_entry("F-SN-010", "Exact target", "routing", "BARRIER"),
+                custom_entry("F-SN-0100", "Exact target extended", "routing", "BARRIER"),
+                custom_entry(
+                    "F-SUB-001",
+                    "Sumset exponent model growth row subset",
+                    "sumset exponent model growth row",
+                    "FALSE",
+                ),
+            ],
+        };
+        let short = check_route_barriers(&RouteBarrierQuery::new("F-SN-010"), &custom);
+        assert_eq!(short.barrier_hits.len(), 1);
+        assert_eq!(short.barrier_hits[0].id, "F-SN-010");
+        let long = check_route_barriers(&RouteBarrierQuery::new("F-SN-0100"), &custom);
+        assert_eq!(long.barrier_hits.len(), 1);
+        assert_eq!(long.barrier_hits[0].id, "F-SN-0100");
+        let whole_tokens =
+            check_route_barriers(&RouteBarrierQuery::new("exp sum mod row set"), &custom);
+        assert!(
+            whole_tokens.barrier_hits.is_empty(),
+            "substring fragments must not satisfy whole-token matching"
+        );
+
+        let mut query = RouteBarrierQuery::new("reflected Mobius Liouville parity");
+        query.parity_class = Some("breaks_reflected_hN".to_string());
+        query.shift_regime = Some("fixed_h".to_string());
+        let reflected = check_route_barriers(&query, ledger);
+        assert!(reflected
+            .barrier_hits
+            .iter()
+            .any(|hit| hit.id == "F-SN-010"));
+
+        let mut off_class = query.clone();
+        off_class.parity_class = Some("harman_type_ii".to_string());
+        let harman = check_route_barriers(&off_class, ledger);
+        assert!(!harman.barrier_hits.iter().any(|hit| hit.id == "F-SN-010"));
+        assert!(harman.filtered_out_by_scope > 0);
+
+        let mut fixed_query =
+            RouteBarrierQuery::new("S6 smooth rough classification Walsh at shift N");
+        fixed_query.parity_class = Some("breaks_fixed_shift".to_string());
+        fixed_query.shift_regime = Some("fixed_h".to_string());
+        let fixed_hits = check_route_barriers(&fixed_query, ledger);
+        assert!(fixed_hits
+            .barrier_hits
+            .iter()
+            .any(|hit| hit.id == "F-SN-002"));
+        fixed_query.shift_regime = Some("reflected_all_even_N".to_string());
+        let all_even_hits = check_route_barriers(&fixed_query, ledger);
+        assert!(!all_even_hits
+            .barrier_hits
+            .iter()
+            .any(|hit| hit.id == "F-SN-002"));
+    }
+
+    #[test]
+    fn insufficient_evidence_empty_text_and_contradictory_isolation_block() {
+        let ledger = default_failure_ledger();
+        let mut candidate = valid_candidate();
+        candidate.missing_inputs = vec![MissingInputSpec {
+            text: "Uniform reflected estimate".to_string(),
+            tier: ReachabilityTier::InsufficientEvidence,
+            isolated: false,
+        }];
+        let decision = evaluate_promotion_candidate(&candidate, &BTreeSet::new(), ledger);
+        assert!(!decision.allowed);
+        assert_eq!(decision.tier, ReachabilityTier::InsufficientEvidence);
+        assert!(decision
+            .blocked_reasons
+            .contains(&"insufficient_evidence_missing_input".to_string()));
+
+        let mut candidate = valid_candidate();
+        candidate.missing_inputs[0].text = "   ".to_string();
+        let decision = evaluate_promotion_candidate(&candidate, &BTreeSet::new(), ledger);
+        assert!(decision
+            .blocked_reasons
+            .contains(&"empty_missing_input_text".to_string()));
+
+        let mut candidate = valid_candidate();
+        candidate.missing_inputs[0].isolated = true;
+        let decision = evaluate_promotion_candidate(&candidate, &BTreeSet::new(), ledger);
+        assert!(decision
+            .blocked_reasons
+            .contains(&"contradictory_isolated_non_r2_missing_input".to_string()));
+    }
+
+    #[test]
+    fn parser_rejects_missing_empty_unknown_and_contradictory_fields() {
+        let mut value = json!({
+            "candidate_id": "parity-candidate-json",
+            "family_id": "parity725-family-json",
+            "parity_class": "harman_type_ii",
+            "shift_regime": "reflected_all_even_N",
+            "representation_kind": "dirichlet_conv",
+            "source_sha256": "1".repeat(64),
+            "config_sha256": "2".repeat(64),
+            "report_sha256": "3".repeat(64),
+            "lean_reduction_skeleton": "theorem reduction : True := trivial",
+            "route_description": "finite combinatorial parallelogram identity for a rectangular grid",
+            "missing_inputs": [{
+                "text": "Classical Finset cardinality lemma",
+                "tier": "R0_classical_established",
+                "isolated": false
+            }]
+        });
+        let parsed = parse_promotion_candidate(&value.to_string()).unwrap();
+        assert_eq!(parsed.family_id, "parity725-family-json");
+        assert!(
+            validate_promotion_candidate(&parsed, &BTreeSet::new(), default_failure_ledger())
+                .is_ok()
+        );
+
+        value.as_object_mut().unwrap().remove("source_sha256");
+        let reasons = parse_promotion_candidate(&value.to_string()).unwrap_err();
+        assert!(reasons.contains(&"missing_source_sha256".to_string()));
+
+        value["source_sha256"] = json!("1".repeat(64));
+        value["missing_inputs"][0]["text"] = json!("");
+        let reasons = parse_promotion_candidate(&value.to_string()).unwrap_err();
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("empty_missing_inputs[0].text")));
+
+        value["missing_inputs"][0]["text"] = json!("Classical Finset cardinality lemma");
+        value["missing_inputs"][0]["tier"] = json!("R9");
+        let reasons = parse_promotion_candidate(&value.to_string()).unwrap_err();
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("unknown_missing_inputs[0].tier")));
+
+        value["missing_inputs"][0]["tier"] = json!("R1_known_local_reduction");
+        value["missing_inputs"][0]["isolated"] = json!(true);
+        let reasons = parse_promotion_candidate(&value.to_string()).unwrap_err();
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("contradictory_missing_inputs[0].isolation")));
     }
 }

@@ -282,7 +282,7 @@ fn valid_candidate() -> PromotionCandidate {
         missing_inputs: vec![MissingInputSpec {
             text: "Classical Finset cardinality lemma".to_string(),
             tier: ReachabilityTier::R0ClassicalEstablished,
-            isolated: true,
+            isolated: false,
         }],
     }
 }

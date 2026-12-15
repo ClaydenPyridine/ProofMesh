@@ -1,4 +1,4 @@
-﻿//! Shared failure ledger, exact barrier matcher, and anti-hollow-reduction
+//! Shared failure ledger, exact barrier matcher, and anti-hollow-reduction
 //! promotion gate (#725 / S8).
 //!
 //! This crate is the single source of truth for the embedded 242 KB
@@ -1162,7 +1162,12 @@ mod tests {
 
     #[test]
     fn embedded_ledger_matches_the_pinned_normalised_sha256() {
-        assert_eq!(LEDGER_SNAPSHOT_JSON.len(), 242_029);
+        // Raw byte length depends on the checkout's line endings; the pinned
+        // contract is the CRLF-normalised length and digest.
+        assert_eq!(
+            normalize_crlf(LEDGER_SNAPSHOT_JSON.as_bytes()).len(),
+            242_028
+        );
         assert_eq!(ledger_snapshot_sha256(), LEDGER_SNAPSHOT_SHA256);
         verify_embedded_ledger_digest().expect("pinned digest");
         assert_eq!(

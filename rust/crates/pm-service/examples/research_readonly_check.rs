@@ -349,6 +349,61 @@ fn toolkit_status(payload: &Value) -> (&'static str, String) {
     }
 }
 
+/// A toolkit source is coverage-ready only when its classified state is an
+/// available state. Raw `available: true` on an MCP error payload must never
+/// count as usable coverage.
+fn toolkit_state_ready(state: &str) -> bool {
+    matches!(
+        state,
+        "available_hits" | "available_zero_hits" | "available_unknown"
+    )
+}
+
+fn toolkit_coverage_from_payloads(global: &Value, task: &Value, task_importable: &Value) -> Value {
+    let (global_state, _) = toolkit_status(global);
+    let (task_state, _) = toolkit_status(task);
+    let (importable_state, _) = toolkit_status(task_importable);
+    let global_ready = toolkit_state_ready(global_state);
+    let task_ready_only = toolkit_state_ready(task_state);
+    let importable_ready = toolkit_state_ready(importable_state);
+    let task_ready = task_ready_only && importable_ready;
+    let scope_status = if task_ready {
+        "complete"
+    } else if task_ready_only || importable_ready {
+        "partial"
+    } else {
+        "unavailable"
+    };
+    json!({
+        "toolkit_global_available": global_ready,
+        "toolkit_task_available": task_ready_only,
+        "toolkit_task_importable_available": importable_ready,
+        "toolkit_task_ready": task_ready,
+        "toolkit_task_scope_status": scope_status,
+    })
+}
+
+fn missing_tool_conclusion_allowed(
+    success_positive_hits: bool,
+    toolkit_global_ready: bool,
+    toolkit_task_ready: bool,
+    barriers_ready: bool,
+    task_visible: bool,
+) -> bool {
+    success_positive_hits
+        && toolkit_global_ready
+        && toolkit_task_ready
+        && barriers_ready
+        && task_visible
+}
+
+fn count_returned_direct_import_candidates(entries: &[Value]) -> usize {
+    entries
+        .iter()
+        .filter(|entry| entry["reuse_mode"].as_str() == Some("direct_import"))
+        .count()
+}
+
 fn selected_toolkit_entries(payload: &Value) -> Vec<Value> {
     payload
         .get("entries")
@@ -687,8 +742,8 @@ fn print_summary(report: &Value) {
         coverage["reason"].as_str().unwrap_or("")
     );
     eprintln!(
-        "direct import candidates: {}; read-only report: {}",
-        toolkit["direct_import_candidates"], report["read_only"]
+        "returned direct import candidates (returned page only): {}; read-only report: {}",
+        toolkit["returned_direct_import_candidates"], report["read_only"]
     );
 }
 
@@ -897,32 +952,32 @@ async fn main() -> ExitCode {
     let (exploration_state, exploration_detail) = exploration_status(&exploration);
 
     let entries = selected_toolkit_entries(&toolkit_task_importable);
-    let direct_import_candidates = entries
-        .iter()
-        .filter(|entry| entry["reuse_mode"].as_str() == Some("direct_import"))
-        .count();
+    let returned_direct_import_candidates = count_returned_direct_import_candidates(&entries);
     let success_full = matches!(success_state, "real_index_hits" | "real_index_zero_hits");
     let success_positive_hits = success_state == "real_index_hits";
     let success_zero_scope = success_state == "real_index_zero_hits";
-    let toolkit_global_ready =
-        toolkit_global.get("available").and_then(Value::as_bool) == Some(true);
-    let toolkit_task_available =
-        toolkit_task.get("available").and_then(Value::as_bool) == Some(true);
-    let toolkit_task_importable_available = toolkit_task_importable
-        .get("available")
-        .and_then(Value::as_bool)
-        == Some(true);
+    // Coverage is derived from classified toolkit states, never the raw
+    // `available` field: an MCP error payload may still carry available=true.
+    let toolkit_coverage =
+        toolkit_coverage_from_payloads(&toolkit_global, &toolkit_task, &toolkit_task_importable);
+    let toolkit_global_ready = toolkit_coverage["toolkit_global_available"]
+        .as_bool()
+        .unwrap_or(false);
+    let toolkit_task_available = toolkit_coverage["toolkit_task_available"]
+        .as_bool()
+        .unwrap_or(false);
+    let toolkit_task_importable_available = toolkit_coverage["toolkit_task_importable_available"]
+        .as_bool()
+        .unwrap_or(false);
     // Both task-scoped views are required: `task` proves the task filter and
     // `task_importable` proves the reusable-filter view. Either alone is only
     // partial coverage.
-    let toolkit_task_ready = toolkit_task_available && toolkit_task_importable_available;
-    let toolkit_task_scope_status = if toolkit_task_ready {
-        "complete"
-    } else if toolkit_task_available || toolkit_task_importable_available {
-        "partial"
-    } else {
-        "unavailable"
-    };
+    let toolkit_task_ready = toolkit_coverage["toolkit_task_ready"]
+        .as_bool()
+        .unwrap_or(false);
+    let toolkit_task_scope_status = toolkit_coverage["toolkit_task_scope_status"]
+        .as_str()
+        .unwrap_or("unavailable");
     let barriers_ready = !matches!(barrier_state, "error");
     let task_visible = summary_state == "visible";
     let project_visible = project_entry["status"].as_str() == Some("visible");
@@ -934,7 +989,9 @@ async fn main() -> ExitCode {
         reasons.push(format!("toolkit global: {global_state}"));
     }
     if !toolkit_task_ready {
-        reasons.push(format!("toolkit task: {task_state}"));
+        reasons.push(format!(
+            "toolkit task: {task_state}; task_importable: {importable_state}"
+        ));
     }
     if !barriers_ready {
         reasons.push(format!("barrier ledger: {barrier_state}"));
@@ -946,11 +1003,13 @@ async fn main() -> ExitCode {
         reasons
             .push("success cases: real index zero hits only cover the queried scope".to_string());
     }
-    let missing_tool_allowed = success_positive_hits
-        && toolkit_global_ready
-        && toolkit_task_ready
-        && barriers_ready
-        && task_visible;
+    let missing_tool_allowed = missing_tool_conclusion_allowed(
+        success_positive_hits,
+        toolkit_global_ready,
+        toolkit_task_ready,
+        barriers_ready,
+        task_visible,
+    );
     let reason = if missing_tool_allowed {
         "positive real-corpus hits, both task catalog views, the barrier ledger and task summary are available"
             .to_string()
@@ -1076,7 +1135,8 @@ async fn main() -> ExitCode {
                 "hint": toolkit_task_importable.get("hint"),
                 "entries": entries,
             },
-            "direct_import_candidates": direct_import_candidates,
+            "returned_direct_import_candidates": returned_direct_import_candidates,
+            "returned_direct_import_candidates_scope": "returned_entries_only_not_total_matches",
         },
         "barriers": {
             "status": barrier_state,
@@ -1267,5 +1327,96 @@ mod tests {
             "hint": "built-in fixture"
         });
         assert_eq!(success_status(&unconfigured).0, "builtin_fixture_only");
+    }
+
+    #[test]
+    fn toolkit_coverage_uses_classified_state_not_raw_available_on_errors() {
+        let ok = json!({"available": true, "total_matches": 3});
+        let zero = json!({"available": true, "total_matches": 0});
+        let unknown = json!({"available": true});
+        let error = json!({
+            "_tool_is_error": true,
+            "_tool_error_text": "upstream tool failed",
+            "available": true,
+            "total_matches": 9
+        });
+        let cov = toolkit_coverage_from_payloads(&ok, &ok, &ok);
+        assert_eq!(cov["toolkit_global_available"], true);
+        assert_eq!(cov["toolkit_task_available"], true);
+        assert_eq!(cov["toolkit_task_importable_available"], true);
+        assert_eq!(cov["toolkit_task_ready"], true);
+        assert_eq!(cov["toolkit_task_scope_status"], "complete");
+        assert!(missing_tool_conclusion_allowed(
+            true, true, true, true, true
+        ));
+
+        // An error payload may still carry available=true; it must not count
+        // as global or task coverage and must block a missing-tool conclusion.
+        let cov = toolkit_coverage_from_payloads(&error, &ok, &ok);
+        assert_eq!(cov["toolkit_global_available"], false);
+        assert_eq!(cov["toolkit_task_ready"], true);
+        assert!(!missing_tool_conclusion_allowed(
+            true,
+            cov["toolkit_global_available"].as_bool().unwrap(),
+            cov["toolkit_task_ready"].as_bool().unwrap(),
+            true,
+            true
+        ));
+
+        let cov = toolkit_coverage_from_payloads(&ok, &error, &ok);
+        assert_eq!(cov["toolkit_task_available"], false);
+        assert_eq!(cov["toolkit_task_importable_available"], true);
+        assert_eq!(cov["toolkit_task_ready"], false);
+        assert_eq!(cov["toolkit_task_scope_status"], "partial");
+        assert!(!missing_tool_conclusion_allowed(
+            true,
+            cov["toolkit_global_available"].as_bool().unwrap(),
+            cov["toolkit_task_ready"].as_bool().unwrap(),
+            true,
+            true
+        ));
+
+        let cov = toolkit_coverage_from_payloads(&ok, &ok, &error);
+        assert_eq!(cov["toolkit_task_available"], true);
+        assert_eq!(cov["toolkit_task_importable_available"], false);
+        assert_eq!(cov["toolkit_task_ready"], false);
+        assert_eq!(cov["toolkit_task_scope_status"], "partial");
+        assert!(!missing_tool_conclusion_allowed(
+            true,
+            cov["toolkit_global_available"].as_bool().unwrap(),
+            cov["toolkit_task_ready"].as_bool().unwrap(),
+            true,
+            true
+        ));
+
+        let cov = toolkit_coverage_from_payloads(&ok, &error, &error);
+        assert_eq!(cov["toolkit_task_ready"], false);
+        assert_eq!(cov["toolkit_task_scope_status"], "unavailable");
+        // available_zero_hits and available_unknown are still ready states.
+        let cov = toolkit_coverage_from_payloads(&zero, &unknown, &zero);
+        assert_eq!(cov["toolkit_global_available"], true);
+        assert_eq!(cov["toolkit_task_ready"], true);
+        assert_eq!(cov["toolkit_task_scope_status"], "complete");
+    }
+
+    #[test]
+    fn returned_direct_import_candidates_counts_only_selected_returned_page() {
+        let entries_json: Vec<Value> = (0..25)
+            .map(|i| {
+                json!({
+                    "id": format!("e{i}"),
+                    "reuse_mode": if i == 7 { "research_reference" } else { "direct_import" }
+                })
+            })
+            .collect();
+        let payload = json!({"entries": entries_json});
+        let entries = selected_toolkit_entries(&payload);
+        assert_eq!(entries.len(), 20);
+        assert_eq!(count_returned_direct_import_candidates(&entries), 19);
+        // One excluded entry sits inside the first 20; the full list has 24.
+        // The report field deliberately names the returned-page subset and is
+        // not presented as the total direct-import count.
+        let all = payload["entries"].as_array().unwrap();
+        assert_eq!(count_returned_direct_import_candidates(all), 24);
     }
 }

@@ -85,9 +85,11 @@ cargo run --locked -p pm-service --example research_readonly_check -- \
   即使 `eligible_for_manual_review` 也只表示“可人工复核的缺口建议”，不自动创建任务，
   也不能成为自动发单依据。
 
-`direct_import_candidates` 只计数 `reuse_mode=direct_import` 的条目；目录命中本身不等于
-已复用成功，仍需目标环境实际调用并核对验证器/导入白名单。研究/文献条目与证明导入
-保持隔离。
+`returned_direct_import_candidates` 只计数当前 `task_importable` 返回页（最多取前 20 条）
+中 `reuse_mode=direct_import` 的条目，并在 `returned_direct_import_candidates_scope`
+标明 `returned_entries_only_not_total_matches`；它不是全部匹配的完整计数，不能据此
+推断全目录候选总数。目录命中本身不等于已复用成功，仍需目标环境实际调用并核对验证器/
+导入白名单。研究/文献条目与证明导入保持隔离。
 
 ## 故障处理
 

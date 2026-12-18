@@ -3419,13 +3419,18 @@ impl<R: NodeWriteRepository + McpProverRepository> McpService<R> {
         if self.config.routing.route("search_toolkit_catalog") == McpToolRoute::FallbackPython {
             return Ok(ToolkitSearchOutcome::RequiresUpstream);
         }
+        // Task-scoped queries may be served by the compatible Python Host,
+        // which owns task-specific verifier/import coverage.  Forward them
+        // before checking the local catalog: a deployment can legitimately
+        // have no global catalog while the upstream already serves task
+        // queries (and vice versa the local catalog still serves globals).
+        if task_id.is_some() && self.config.forward_scoped_toolkit {
+            return Ok(ToolkitSearchOutcome::RequiresUpstream);
+        }
         if !self.config.toolkit_catalog.available {
             return Ok(ToolkitSearchOutcome::Local(
                 self.config.toolkit_catalog.unavailable(task_id),
             ));
-        }
-        if task_id.is_some() && self.config.forward_scoped_toolkit {
-            return Ok(ToolkitSearchOutcome::RequiresUpstream);
         }
         let task_scope = match task_id {
             Some(tid) => Some(

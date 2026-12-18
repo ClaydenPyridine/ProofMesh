@@ -2232,6 +2232,103 @@ async fn native_search_toolkit_catalog_handles_unavailable_and_scoped_annotation
 }
 
 #[tokio::test]
+async fn native_search_toolkit_catalog_forwards_task_queries_when_local_catalog_is_unavailable() {
+    use pm_service::mcp::McpOutcome;
+
+    let repo = MockNodeWriteRepo::new();
+    repo.seed(|s| {
+        s.tasks.insert(
+            "t-forward".into(),
+            MockProofTask {
+                task_id: "t-forward".into(),
+                module_name: "Task.Forward".into(),
+                allowed_imports: vec!["Custom.Kit".into()],
+                ..Default::default()
+            },
+        );
+    });
+    let svc = McpService::new(
+        repo,
+        McpConfig {
+            forward_scoped_toolkit: true,
+            ..Default::default()
+        },
+    );
+    let prover = McpSession::from_auth(auth_for("ada", "prover"));
+
+    // Task-scoped requests go to the compatible Host, which owns the
+    // task-specific catalog/verifier coverage, even when this Host has no
+    // local catalog configured.
+    let forwarded = svc
+        .dispatch(
+            &prover,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_toolkit_catalog",
+                    "arguments": {"query": "linnik", "task_id": "t-forward"}
+                }
+            }),
+            100.0,
+        )
+        .await;
+    match forwarded {
+        McpOutcome::FallbackPython { tool_name } => {
+            assert_eq!(tool_name, "search_toolkit_catalog")
+        }
+        other => panic!("task-scoped query must be forwarded to upstream, got {other:?}"),
+    }
+
+    // A global query has no upstream owner and still reports the local
+    // unavailable state with its actionable hint.
+    let global = tool_json(&unwrap_reply(
+        svc.dispatch(
+            &prover,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_toolkit_catalog",
+                    "arguments": {"query": "linnik"}
+                }
+            }),
+            100.0,
+        )
+        .await,
+    ));
+    assert_eq!(global["available"], false);
+    assert!(global["hint"]
+        .as_str()
+        .is_some_and(|hint| hint.contains("No toolkit catalog is configured")));
+
+    // Local-only mode (no compatible upstream) keeps the task-scoped
+    // unavailable response instead of claiming upstream support.
+    let local_only = McpService::new(MockNodeWriteRepo::new(), McpConfig::default());
+    let local = tool_json(&unwrap_reply(
+        local_only
+            .dispatch(
+                &prover,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "search_toolkit_catalog",
+                        "arguments": {"query": "linnik", "task_id": "t-forward"}
+                    }
+                }),
+                100.0,
+            )
+            .await,
+    ));
+    assert_eq!(local["available"], false);
+    assert_eq!(local["task_id"], "t-forward");
+}
+
+#[tokio::test]
 async fn signature_pagination_respects_8k_budget_and_for_task_snapshot() {
     use pm_service::mcp::signatures::{SignatureIndex, PAGE_BYTES};
     use std::sync::Arc;
@@ -4888,4 +4985,50 @@ async fn real_corpus_env_index_smoke() {
         "real index sha256={} declarations={} top={}",
         payload["index_sha256"], payload["corpus"]["declarations"], cases[0]["decl_name"]
     );
+
+    // A declaration that only exists in the full corpus (and is duplicated
+    // across several files) proves the real index is being searched rather
+    // than the curated fixture.
+    let known = tool_json(&unwrap_reply(
+        svc.dispatch(
+            &prover,
+            &success_case_tool_call(
+                "search_success_cases",
+                json!({"query": "vaughan_typeII_active_mean", "limit": 20}),
+            ),
+            100.0,
+        )
+        .await,
+    ));
+    assert_eq!(known["index_source"], "env:PM_SUCCESS_CORPUS_INDEX");
+    assert_eq!(known["using_builtin_fixture"], false);
+    assert!(known["total_matches"].as_u64().unwrap() >= 1);
+    let known_files: std::collections::BTreeSet<&str> = known["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["decl_name"] == "vaughan_typeII_active_mean")
+        .filter_map(|case| case["file_path"].as_str())
+        .collect();
+    assert!(
+        known_files.len() >= 2,
+        "expected cross-file duplicate declaration in the real corpus, got {known_files:?}"
+    );
+
+    // A real-index miss must report zero, not silently fall back to the fixture.
+    let absent = tool_json(&unwrap_reply(
+        svc.dispatch(
+            &prover,
+            &success_case_tool_call(
+                "search_success_cases",
+                json!({"query": "zzzz_1218_absent_decl", "limit": 5}),
+            ),
+            100.0,
+        )
+        .await,
+    ));
+    assert_eq!(absent["index_source"], "env:PM_SUCCESS_CORPUS_INDEX");
+    assert_eq!(absent["using_builtin_fixture"], false);
+    assert_eq!(absent["total_matches"], 0);
+    assert!(absent["cases"].as_array().unwrap().is_empty());
 }

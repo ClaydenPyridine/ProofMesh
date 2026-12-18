@@ -48,13 +48,21 @@ cargo run --locked -p pm-service --example research_readonly_check -- \
   - `real_index_zero_hits`：真实索引加载成功、本题查询零命中。
   - `real_index_hits`：真实索引加载成功且有命中。
   - `unavailable` / `error`：服务或传输失败；与零命中分开。
+  - MCP `isError=true` 统一归为 `error`（保留 `_tool_error_text`），不会被当成可用数据源；
+    配置了索引但加载失败并回退样例时，`load_warning` 优先于 `using_builtin_fixture`，
+    报告 `env_index_load_failed`，与“未配置索引”的 `builtin_fixture_only` 分开。
 - `toolkit_catalog.global.status` / `task.status` / `task_importable.status`：
   `unavailable`（未配置或上游不可用）、`available_zero_hits`、`available_hits`、
   `available_unknown`、`error`。本地目录已配置且存在兼容上游时，带 `task_id` 的查询
   会转发给上游；本地目录未配置时任务查询也返回本地 unavailable。全局查询仍由本地
-  快照提供，二者必须分开看。
+  快照提供，二者必须分开看。`task_importable` 与全局/任务结果一样保留
+  `revision`/`source_repo`/`next_offset` 元数据，用于核对两种任务级查询是否来自
+  同一快照；MCP `isError=true` 同样归为 `error`。
 - `barriers.status`：`no_barrier_matches_in_scope` 只表示本次作用域未命中，不是数学
   上不存在障碍；`barrier_matches` 必须结合 `filtered_out_by_scope` 与作用域参数解释。
+  MCP `isError=true`（例如 `check_route_barriers` 失败）必须报告 `error`，不得落入
+  `no_barrier_matches_in_scope`；任务摘要与探索工具错误同样报告 `error`（角色拒绝仍
+  单独保留 `role_denied`）。
 - `coverage` 把状态拆开：`success_cases_full_corpus` 与
   `success_cases_positive_hits` / `success_cases_zero_hits_in_scope` 分开；
   `toolkit_global_available`、`toolkit_task_available`、

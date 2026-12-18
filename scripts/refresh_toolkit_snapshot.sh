@@ -54,11 +54,16 @@ EXPECTED_REVISION=${POSITIONAL[1]:-}
 BACKUP="${OUT}.prev"
 HEALTH_OUT="${OUT%.json}_health.json"
 OUT_DIR=$(dirname "$OUT")
-CANDIDATE="${OUT}.candidate.$$"
-HEALTH_CANDIDATE="${HEALTH_OUT}.candidate.$$"
+# Every invocation gets its own temporary paths. Two cron/manual runs that
+# overlap must never overwrite or delete each other's candidates/backups.
+TMP_RUN_ID="$$.$(date +%s%N 2>/dev/null || date +%s).${RANDOM:-0}"
+CANDIDATE="${OUT}.candidate.${TMP_RUN_ID}"
+HEALTH_CANDIDATE="${HEALTH_OUT}.candidate.${TMP_RUN_ID}"
+ROLLBACK_TMP="${OUT}.rollback.${TMP_RUN_ID}.tmp"
+BACKUP_TMP="${BACKUP}.tmp.${TMP_RUN_ID}"
 
 cleanup() {
-  rm -f -- "$CANDIDATE" "$HEALTH_CANDIDATE" "$OUT.rollback.tmp" "$BACKUP.tmp"
+  rm -f -- "$CANDIDATE" "$HEALTH_CANDIDATE" "$ROLLBACK_TMP" "$BACKUP_TMP"
 }
 trap cleanup EXIT
 
@@ -86,8 +91,8 @@ if [[ "$ROLLBACK" == "1" ]]; then
   mkdir -p "$OUT_DIR"
   cp -p -- "$BACKUP" "$CANDIDATE"
   run_health "$CANDIDATE" "$EXPECTED_REVISION" "$HEALTH_CANDIDATE"
-  cp -p -- "$BACKUP" "$OUT.rollback.tmp"
-  mv -f -- "$OUT.rollback.tmp" "$OUT"
+  cp -p -- "$BACKUP" "$ROLLBACK_TMP"
+  mv -f -- "$ROLLBACK_TMP" "$OUT"
   mv -f -- "$HEALTH_CANDIDATE" "$HEALTH_OUT"
   echo "rolled back:  $OUT"
   echo "health report: $HEALTH_OUT"
@@ -134,8 +139,8 @@ cargo run --locked --manifest-path "$REPO_ROOT/rust/Cargo.toml" \
 run_health "$CANDIDATE" "$revision" "$HEALTH_CANDIDATE"
 
 if [[ -f "$OUT" ]]; then
-  cp -p -- "$OUT" "$BACKUP.tmp"
-  mv -f -- "$BACKUP.tmp" "$BACKUP"
+  cp -p -- "$OUT" "$BACKUP_TMP"
+  mv -f -- "$BACKUP_TMP" "$BACKUP"
 fi
 mv -f -- "$CANDIDATE" "$OUT"
 mv -f -- "$HEALTH_CANDIDATE" "$HEALTH_OUT"

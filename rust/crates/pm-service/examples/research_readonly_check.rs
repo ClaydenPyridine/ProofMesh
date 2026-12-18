@@ -157,8 +157,13 @@ impl Client {
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
+            let message: String = text.chars().take(500).collect();
             if let Some(object) = parsed.as_object_mut() {
                 object.insert("_tool_is_error".into(), json!(true));
+                object.insert("_tool_error_text".into(), json!(message));
+            } else {
+                parsed =
+                    json!({"_tool_is_error": true, "_tool_error_text": message, "content": parsed});
             }
         }
         Ok(parsed)
@@ -220,6 +225,21 @@ fn value_text(value: &Value, key: &str) -> String {
         .to_string()
 }
 
+/// MCP `isError=true` is a failed tool invocation, not an empty or benign
+/// result. Every status classifier must reject it before looking at payload
+/// fields that an error object might once again contain.
+fn tool_error(payload: &Value) -> Option<String> {
+    if payload.get("_tool_is_error").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let message = value_text(payload, "_tool_error_text");
+    Some(if message.is_empty() {
+        "MCP tool returned isError=true".into()
+    } else {
+        message
+    })
+}
+
 fn selected_case(value: &Value) -> Value {
     json!({
         "id": value.get("id"),
@@ -240,11 +260,20 @@ fn success_status(payload: &Value) -> (&'static str, String) {
     if let Some(error) = payload.get("_transport_error") {
         return ("error", format!("transport error: {error}"));
     }
+    if let Some(error) = tool_error(payload) {
+        return ("error", format!("MCP tool error: {error}"));
+    }
     if payload.get("available").and_then(Value::as_bool) != Some(true) {
         return (
             "unavailable",
             value_text(payload, "hint").if_empty("search_success_cases unavailable"),
         );
+    }
+    if payload
+        .get("load_warning")
+        .is_some_and(|warning| !warning.is_null())
+    {
+        return ("env_index_load_failed", value_text(payload, "load_warning"));
     }
     if payload
         .get("using_builtin_fixture")
@@ -255,12 +284,6 @@ fn success_status(payload: &Value) -> (&'static str, String) {
             "builtin_fixture_only",
             value_text(payload, "hint").if_empty("built-in fixture index in use"),
         );
-    }
-    if payload
-        .get("load_warning")
-        .is_some_and(|warning| !warning.is_null())
-    {
-        return ("env_index_load_failed", value_text(payload, "load_warning"));
     }
     if payload.get("total_matches").and_then(Value::as_u64) == Some(0) {
         return (
@@ -300,6 +323,9 @@ fn toolkit_status(payload: &Value) -> (&'static str, String) {
     }
     if let Some(error) = payload.get("_transport_error") {
         return ("error", format!("transport error: {error}"));
+    }
+    if let Some(error) = tool_error(payload) {
+        return ("error", format!("MCP tool error: {error}"));
     }
     if payload.get("available").and_then(Value::as_bool) != Some(true) {
         return (
@@ -478,6 +504,9 @@ fn barrier_status(payload: &Value) -> (&'static str, String) {
     if let Some(error) = payload.get("_transport_error") {
         return ("error", format!("transport error: {error}"));
     }
+    if let Some(error) = tool_error(payload) {
+        return ("error", format!("MCP tool error: {error}"));
+    }
     let hits = payload
         .get("barrier_hits")
         .and_then(Value::as_array)
@@ -505,6 +534,72 @@ fn role_error(payload: &Value) -> Option<String> {
         .pointer("/_jsonrpc_error/message")
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+fn summary_status(payload: &Value) -> (&'static str, String) {
+    if let Some(message) = role_error(payload) {
+        ("role_denied", message)
+    } else if let Some(message) = tool_error(payload) {
+        ("error", format!("task summary MCP tool error: {message}"))
+    } else if payload.get("_transport_error").is_some() {
+        (
+            "error",
+            payload["_transport_error"]
+                .as_str()
+                .unwrap_or("task summary request failed")
+                .to_string(),
+        )
+    } else if payload.get("_jsonrpc_error").is_some() {
+        ("error", "task summary JSON-RPC error".to_string())
+    } else {
+        (
+            "visible",
+            format!(
+                "counts={} nodes_returned={}",
+                payload.get("counts").cloned().unwrap_or(Value::Null),
+                payload
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0)
+            ),
+        )
+    }
+}
+
+fn exploration_status(payload: &Value) -> (&'static str, String) {
+    if let Some(message) = tool_error(payload) {
+        ("error", format!("exploration MCP tool error: {message}"))
+    } else if payload.get("_transport_error").is_some() {
+        (
+            "error",
+            payload["_transport_error"]
+                .as_str()
+                .unwrap_or("exploration request failed")
+                .to_string(),
+        )
+    } else if payload.get("_jsonrpc_error").is_some() {
+        ("error", "exploration JSON-RPC error".to_string())
+    } else {
+        let orders = payload
+            .get("orders")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let events = payload
+            .get("events")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        if orders == 0 && events == 0 {
+            (
+                "empty_or_not_visible",
+                "list_exploration returned no orders/events for this task".to_string(),
+            )
+        } else {
+            ("visible_work", format!("orders={orders} events={events}"))
+        }
+    }
 }
 
 fn print_summary(report: &Value) {
@@ -798,62 +893,8 @@ async fn main() -> ExitCode {
     let (task_state, task_detail) = toolkit_status(&toolkit_task);
     let (importable_state, importable_detail) = toolkit_status(&toolkit_task_importable);
     let (barrier_state, barrier_detail) = barrier_status(&barriers);
-    let (summary_state, summary_detail) = if let Some(message) = role_error(&task_summary) {
-        ("role_denied", message)
-    } else if task_summary.get("_transport_error").is_some() {
-        (
-            "error",
-            task_summary["_transport_error"]
-                .as_str()
-                .unwrap_or("task summary request failed")
-                .to_string(),
-        )
-    } else if task_summary.get("_jsonrpc_error").is_some() {
-        ("error", "task summary JSON-RPC error".to_string())
-    } else {
-        (
-            "visible",
-            format!(
-                "counts={} nodes_returned={}",
-                task_summary.get("counts").cloned().unwrap_or(Value::Null),
-                task_summary
-                    .get("nodes")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                    .unwrap_or(0)
-            ),
-        )
-    };
-    let (exploration_state, exploration_detail) = if exploration.get("_transport_error").is_some() {
-        (
-            "error",
-            exploration["_transport_error"]
-                .as_str()
-                .unwrap_or("exploration request failed")
-                .to_string(),
-        )
-    } else if exploration.get("_jsonrpc_error").is_some() {
-        ("error", "exploration JSON-RPC error".to_string())
-    } else {
-        let orders = exploration
-            .get("orders")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        let events = exploration
-            .get("events")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        if orders == 0 && events == 0 {
-            (
-                "empty_or_not_visible",
-                "list_exploration returned no orders/events for this task".to_string(),
-            )
-        } else {
-            ("visible_work", format!("orders={orders} events={events}"))
-        }
-    };
+    let (summary_state, summary_detail) = summary_status(&task_summary);
+    let (exploration_state, exploration_detail) = exploration_status(&exploration);
 
     let entries = selected_toolkit_entries(&toolkit_task_importable);
     let direct_import_candidates = entries
@@ -1027,8 +1068,11 @@ async fn main() -> ExitCode {
                 "status": importable_state,
                 "status_detail": importable_detail,
                 "available": toolkit_task_importable.get("available"),
+                "revision": toolkit_task_importable.get("revision"),
+                "source_repo": toolkit_task_importable.get("source_repo"),
                 "total_matches": toolkit_task_importable.get("total_matches"),
                 "returned": toolkit_task_importable.get("returned"),
+                "next_offset": toolkit_task_importable.get("next_offset"),
                 "hint": toolkit_task_importable.get("hint"),
                 "entries": entries,
             },
@@ -1167,5 +1211,61 @@ mod tests {
             success_status(&json!({"_jsonrpc_error": {"code": -32000}})).0,
             "error"
         );
+    }
+
+    #[test]
+    fn mcp_tool_errors_are_errors_in_every_status_classifier() {
+        // Error payloads can still carry benign-looking success fields. The
+        // marker must win over available/counts/orders/barrier_hits.
+        let error = json!({
+            "_tool_is_error": true,
+            "_tool_error_text": "upstream tool failed",
+            "available": true,
+            "using_builtin_fixture": false,
+            "total_matches": 7,
+            "barrier_hits": [],
+            "scanned_entries": 351,
+            "counts": {"OPEN": 1},
+            "nodes": [{"node_id": "n"}],
+            "orders": [],
+            "events": []
+        });
+        for (label, state) in [
+            ("success", success_status(&error).0),
+            ("toolkit", toolkit_status(&error).0),
+            ("barrier", barrier_status(&error).0),
+            ("summary", summary_status(&error).0),
+            ("exploration", exploration_status(&error).0),
+        ] {
+            assert_eq!(state, "error", "{label}");
+        }
+        let plain = json!({"_tool_is_error": true, "_tool_error_text": "boom"});
+        assert_eq!(summary_status(&plain).0, "error");
+        assert_eq!(exploration_status(&plain).0, "error");
+        // A JSON-RPC role denial keeps its dedicated role_denied class.
+        let denied =
+            json!({"_jsonrpc_error": {"code": -32003, "message": "planner role required"}});
+        assert_eq!(summary_status(&denied).0, "role_denied");
+    }
+
+    #[test]
+    fn configured_index_load_failure_is_not_reported_as_builtin_fixture_only() {
+        let failed = json!({
+            "available": true,
+            "using_builtin_fixture": true,
+            "load_warning": "configured index failed: mismatched sha256",
+            "hint": "fallback to built-in fixture",
+            "total_matches": 0
+        });
+        let (state, detail) = success_status(&failed);
+        assert_eq!(state, "env_index_load_failed");
+        assert!(detail.contains("mismatched sha256"));
+        let unconfigured = json!({
+            "available": true,
+            "using_builtin_fixture": true,
+            "load_warning": null,
+            "hint": "built-in fixture"
+        });
+        assert_eq!(success_status(&unconfigured).0, "builtin_fixture_only");
     }
 }

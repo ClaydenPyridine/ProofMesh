@@ -234,6 +234,7 @@ struct Mcp {
     base: String,
     token: String,
     next_id: std::sync::atomic::AtomicU64,
+    attempts: std::sync::atomic::AtomicU64,
 }
 
 impl Mcp {
@@ -252,10 +253,26 @@ impl Mcp {
             base,
             token,
             next_id: Default::default(),
+            attempts: Default::default(),
         })
     }
 
+    fn count_attempt(&self) -> u64 {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    fn attempts(&self) -> u64 {
+        self.attempts.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn reset_attempts(&self) {
+        self.attempts.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
     async fn get_json(&self, path: &str) -> Result<(u16, Value), String> {
+        self.count_attempt();
         let response = self
             .http
             .get(format!("{}{path}", self.base))
@@ -275,6 +292,7 @@ impl Mcp {
     }
 
     async fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        self.count_attempt();
         let id = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -316,6 +334,7 @@ impl Mcp {
     }
 
     async fn tools(&self) -> Result<Vec<String>, String> {
+        self.count_attempt();
         let id = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -510,6 +529,16 @@ fn load_state_for_run(
         Err(format!("state_missing_but_host_has_active_lease member={member} instance={instance}; reconcile and hand off before claiming"))
     } else {
         LoopState::open_for_run(state_path, scope, true)
+    }
+}
+
+fn sync_attempts(state: &mut LoopState, mcp: &Mcp) {
+    let total = u32::try_from(mcp.attempts()).unwrap_or(u32::MAX);
+    let current = state.counters.network_calls;
+    if total > current {
+        for _ in current..total {
+            state.note_network_call();
+        }
     }
 }
 
@@ -769,6 +798,7 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
         host_active_lease,
     )?;
     let start = Instant::now();
+    mcp.reset_attempts();
     let max_items = args.max_items;
     let mut claimed = 0;
     let mut trace_rows = Vec::new();
@@ -778,18 +808,16 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
             stop_reason = "paused".into();
             break;
         }
+        sync_attempts(&mut state, &mcp);
         if !state.can_start_next_item(&b) {
             stop_reason = "budget_or_finish_reserve".into();
             break;
         }
         // refresh after every item
-        state.note_network_call();
         let listed = mcp.call("list_exploration", json!({"task_id": binding.task_id, "after_work_id": state.cursors.after_work_id, "since_id": 0, "limit": 100})).await
             .map_err(|e| format!("list_exploration: {e}"))?;
-        let mut fresh = state.clone();
-        fresh.note_network_call();
-        fresh.save_atomic(&state_path)?;
-        state = fresh;
+        sync_attempts(&mut state, &mcp);
+        state.save_atomic(&state_path)?;
         let orders = listed["orders"].as_array().cloned().unwrap_or_default();
         let ledger_guard = LedgerGuard::acquire(&ledger_path)?;
         let ledger = SharedLedger::load(&ledger_path)?;
@@ -852,6 +880,7 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
             attempts: 1,
         });
         pending_state.save_atomic(&state_path)?;
+        sync_attempts(&mut state, &mcp);
         trace.record(
             "claim_attempt",
             json!({"work_id": work_id, "attempt": 1, "purpose": args.purpose}),
@@ -1001,6 +1030,7 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
             created_at: now(),
         })?;
         ledger.save_atomic(&ledger_path)?;
+        sync_attempts(&mut state, &mcp);
         trace.record("item_done", json!({"work_id": work_id, "epoch": epoch, "claim_event": claim_receipt.event_id, "observation_event": obs_id, "complete_event": complete_id, "handoff_event": handoff_receipt.event_id, "status_after_handoff": order_after["status"], "evidence_sha256": evidence, "work_items_counted": state.counters.work_items_started, "network_calls": state.counters.network_calls}));
         trace_rows.push(json!({"work_id": work_id, "direction": direction, "epoch": epoch, "evidence_sha256": evidence}));
         if start.elapsed().as_secs() >= args.max_minutes * 60 {
@@ -1008,6 +1038,7 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
             break;
         }
     }
+    sync_attempts(&mut state, &mcp);
     state.add_elapsed(start.elapsed().as_secs());
     state.save_atomic(&state_path)?;
     Ok(

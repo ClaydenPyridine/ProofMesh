@@ -1063,6 +1063,66 @@ mod tests {
     }
 
     #[test]
+    fn state_lock_helper_process_holds_until_killed_or_released() {
+        let Ok(state_path) = std::env::var("PM_LOCK_HELPER_STATE") else {
+            return;
+        };
+        let ready = std::env::var("PM_LOCK_HELPER_READY").unwrap();
+        let go = std::env::var("PM_LOCK_HELPER_GO").unwrap();
+        let _lock = StateLock::acquire(Path::new(&state_path)).unwrap();
+        std::fs::write(&ready, b"ready").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !Path::new(&go).exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Deliberately bypass Drop: the lock file stays on disk; the OS must
+        // release the advisory lock when this process dies/exits.
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn state_lock_is_released_by_os_when_holder_process_exits_uncleanly() {
+        let dir = std::env::temp_dir().join(format!("pm-loop-lock-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("state.json");
+        let ready = dir.join("ready");
+        let go = dir.join("go");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "research_loop::tests::state_lock_helper_process_holds_until_killed_or_released",
+                "--nocapture",
+            ])
+            .env("PM_LOCK_HELPER_STATE", &state)
+            .env("PM_LOCK_HELPER_READY", &ready)
+            .env("PM_LOCK_HELPER_GO", &go)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ready.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ready.exists(), "lock helper did not start");
+        // Holder is alive (and may hold for arbitrarily long): second writer
+        // is rejected independently of file age.
+        assert!(StateLock::acquire(&state).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(StateLock::acquire(&state).is_err());
+        std::fs::write(&go, b"go").unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        // The helper exited through process::exit (no Drop/remove). The OS
+        // lock must be released automatically so a new owner can take over.
+        let recovered = StateLock::acquire(&state).unwrap();
+        drop(recovered);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn claim_pending_without_work_id_reconciles_only_with_exact_fresh_evidence() {
         let mut state = LoopState::new(scope()).unwrap();
         state.advance_event_cursor(40).unwrap();

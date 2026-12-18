@@ -163,6 +163,53 @@ impl Client {
         }
         Ok(parsed)
     }
+
+    /// Read-only HTTP GET against the Host REST API.  The MCP endpoint is
+    /// normally `<base>/mcp`; older Hosts simply return 404 for the new
+    /// `/api/research/projects` route, which the caller reports as unavailable.
+    async fn get_json(&self, path: &str) -> Result<(u16, Value), String> {
+        let base = self
+            .url
+            .trim_end_matches('/')
+            .strip_suffix("/mcp")
+            .unwrap_or(self.url.trim_end_matches('/'));
+        let url = format!("{base}{path}");
+        let response = self
+            .http
+            .get(url)
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(ACCEPT, "application/json")
+            .header(ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .map_err(|error| format!("GET {path} failed: {error}"))?;
+        let status = response.status().as_u16();
+        let encoding = response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| format!("GET {path} read failed: {error}"))?;
+        let decoded = if encoding == "gzip" {
+            let mut decoder = GzDecoder::new(bytes.as_ref());
+            let mut text = Vec::new();
+            decoder
+                .read_to_end(&mut text)
+                .map_err(|error| format!("GET {path} gzip decode failed: {error}"))?;
+            text
+        } else {
+            bytes.to_vec()
+        };
+        let text = String::from_utf8(decoded)
+            .map_err(|error| format!("GET {path} non-UTF-8 response: {error}"))?;
+        let payload = serde_json::from_str(text.trim())
+            .unwrap_or_else(|_| json!({"text": text.chars().take(500).collect::<String>()}));
+        Ok((status, payload))
+    }
 }
 
 fn value_text(value: &Value, key: &str) -> String {
@@ -368,6 +415,62 @@ fn selected_exploration_items(payload: &Value, key: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn project_entry(payload: &Value, http_status: u16, project_id: &str) -> Value {
+    match http_status {
+        200 => {
+            let project = payload
+                .get("projects")
+                .and_then(Value::as_array)
+                .and_then(|projects| {
+                    projects
+                        .iter()
+                        .find(|project| project["project_id"] == project_id)
+                });
+            match project {
+                Some(project) => json!({
+                    "status": "visible",
+                    "project_id": project.get("project_id"),
+                    "display_name": project.get("display_name"),
+                    "project_version": project.get("version"),
+                    "binding_status": project.get("binding_status"),
+                    "task_bindings": project.get("task_bindings"),
+                    "participation_eligibility": "not_evaluated",
+                    "claimable_count": Value::Null,
+                    "work_count_status": project.get("work_count_status"),
+                    "note": project.get("scope_note").or_else(|| project.get("binding_note")),
+                }),
+                None => json!({
+                    "status": "not_visible",
+                    "project_id": project_id,
+                    "participation_eligibility": "not_evaluated",
+                    "claimable_count": Value::Null,
+                }),
+            }
+        }
+        401 | 403 => json!({
+            "status": "unauthorized",
+            "project_id": project_id,
+            "participation_eligibility": "not_evaluated",
+            "claimable_count": Value::Null,
+            "http_status": http_status,
+        }),
+        404 => json!({
+            "status": "unavailable",
+            "project_id": project_id,
+            "participation_eligibility": "not_evaluated",
+            "claimable_count": Value::Null,
+            "detail": "project catalogue endpoint is not present on this Host",
+        }),
+        other => json!({
+            "status": "unavailable",
+            "project_id": project_id,
+            "participation_eligibility": "not_evaluated",
+            "claimable_count": Value::Null,
+            "http_status": other,
+        }),
+    }
+}
+
 fn barrier_status(payload: &Value) -> (&'static str, String) {
     if let Some(error) = payload.get("_jsonrpc_error") {
         return ("error", format!("JSON-RPC error: {error}"));
@@ -411,6 +514,8 @@ fn print_summary(report: &Value) {
     let task = &report["task"];
     let tools = &report["tools"];
     let coverage = &report["coverage"];
+    let project_entry = &report["project_entry"];
+    let gap_suggestion = &report["gap_suggestion"];
     eprintln!("ProofMesh read-only research check");
     eprintln!(
         "task:          {}",
@@ -466,6 +571,22 @@ fn print_summary(report: &Value) {
         tools["claim_exploration"], tools["delegate_exploration"]
     );
     eprintln!(
+        "project entry: [{}] project={} binding={} eligibility={}",
+        project_entry["status"].as_str().unwrap_or("?"),
+        project_entry["project_id"].as_str().unwrap_or(""),
+        project_entry["binding_status"]
+            .as_str()
+            .unwrap_or("pending"),
+        project_entry["participation_eligibility"]
+            .as_str()
+            .unwrap_or("not_evaluated")
+    );
+    eprintln!(
+        "gap suggestion: [{}] automatic_dispatch_allowed={}",
+        gap_suggestion["status"].as_str().unwrap_or("?"),
+        gap_suggestion["automatic_dispatch_allowed"]
+    );
+    eprintln!(
         "missing-tool conclusion allowed: {} ({})",
         coverage["missing_math_tool_conclusion_allowed"],
         coverage["reason"].as_str().unwrap_or("")
@@ -489,6 +610,7 @@ fn parse_args() -> Result<Value, String> {
     let mut shift_regime: Option<String> = None;
     let mut limit: usize = 5;
     let mut out: Option<PathBuf> = None;
+    let mut project_id = "parity-725".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -510,6 +632,12 @@ fn parse_args() -> Result<Value, String> {
                 }
             }
             "--out" => out = args.next().map(PathBuf::from),
+            "--project-id" => {
+                project_id = args
+                    .next()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| "--project-id requires a non-empty value".to_string())?
+            }
             "-h" | "--help" => return Err(usage().into()),
             other => return Err(format!("unknown argument: {other}\n{}", usage())),
         }
@@ -546,6 +674,7 @@ fn parse_args() -> Result<Value, String> {
         "shift_regime": shift_regime,
         "limit": limit,
         "out": out,
+        "project_id": project_id,
     }))
 }
 
@@ -575,6 +704,7 @@ async fn main() -> ExitCode {
     let task_id = options["task_id"].as_str().unwrap_or("").to_string();
     let query = options["query"].as_str().unwrap_or("").to_string();
     let limit = options["limit"].as_u64().unwrap_or(5) as usize;
+    let project_id = options["project_id"].as_str().unwrap_or("parity-725");
     let route_description = options["route_description"]
         .as_str()
         .map(str::to_string)
@@ -649,6 +779,19 @@ async fn main() -> ExitCode {
         )
         .await
         .unwrap_or_else(|error| json!({"_transport_error": error}));
+    let (project_entry, project_transport_error) =
+        match client.get_json("/api/research/projects").await {
+            Ok((http_status, payload)) => (project_entry(&payload, http_status, project_id), None),
+            Err(error) => (
+                json!({
+                    "status": "error",
+                    "project_id": project_id,
+                    "participation_eligibility": "not_evaluated",
+                    "claimable_count": Value::Null,
+                }),
+                Some(error),
+            ),
+        };
 
     let (success_state, success_detail) = success_status(&success);
     let (global_state, global_detail) = toolkit_status(&toolkit_global);
@@ -718,15 +861,30 @@ async fn main() -> ExitCode {
         .filter(|entry| entry["reuse_mode"].as_str() == Some("direct_import"))
         .count();
     let success_full = matches!(success_state, "real_index_hits" | "real_index_zero_hits");
+    let success_positive_hits = success_state == "real_index_hits";
+    let success_zero_scope = success_state == "real_index_zero_hits";
     let toolkit_global_ready =
         toolkit_global.get("available").and_then(Value::as_bool) == Some(true);
-    let toolkit_task_ready = toolkit_task_importable
+    let toolkit_task_available =
+        toolkit_task.get("available").and_then(Value::as_bool) == Some(true);
+    let toolkit_task_importable_available = toolkit_task_importable
         .get("available")
         .and_then(Value::as_bool)
-        == Some(true)
-        || toolkit_task.get("available").and_then(Value::as_bool) == Some(true);
+        == Some(true);
+    // Both task-scoped views are required: `task` proves the task filter and
+    // `task_importable` proves the reusable-filter view. Either alone is only
+    // partial coverage.
+    let toolkit_task_ready = toolkit_task_available && toolkit_task_importable_available;
+    let toolkit_task_scope_status = if toolkit_task_ready {
+        "complete"
+    } else if toolkit_task_available || toolkit_task_importable_available {
+        "partial"
+    } else {
+        "unavailable"
+    };
     let barriers_ready = !matches!(barrier_state, "error");
     let task_visible = summary_state == "visible";
+    let project_visible = project_entry["status"].as_str() == Some("visible");
     let mut reasons: Vec<String> = Vec::new();
     if !success_full {
         reasons.push(format!("success cases: {success_state}"));
@@ -743,14 +901,72 @@ async fn main() -> ExitCode {
     if !task_visible {
         reasons.push(format!("task summary: {summary_state}"));
     }
-    let missing_tool_allowed = reasons.is_empty();
+    if success_zero_scope {
+        reasons
+            .push("success cases: real index zero hits only cover the queried scope".to_string());
+    }
+    let missing_tool_allowed = success_positive_hits
+        && toolkit_global_ready
+        && toolkit_task_ready
+        && barriers_ready
+        && task_visible;
     let reason = if missing_tool_allowed {
-        "all three search sources and the task summary are available".to_string()
+        "positive real-corpus hits, both task catalog views, the barrier ledger and task summary are available"
+            .to_string()
     } else {
         format!(
             "do not create a 'missing math tool' conclusion while coverage is degraded: {}",
             reasons.join("; ")
         )
+    };
+    let (gap_status, gap_reason) = if summary_state == "role_denied" {
+        (
+            "blocked_by_authorization",
+            "current identity cannot read get_task_summary; use a role with task-summary visibility",
+        )
+    } else if !success_full {
+        (
+            "blocked_by_data_source",
+            "success-case source is not the full real corpus",
+        )
+    } else if success_zero_scope {
+        (
+            "blocked_by_zero_scope",
+            "real corpus zero hits only mean no hit in the queried scope; no missing-tool conclusion is justified",
+        )
+    } else if !toolkit_global_ready || !toolkit_task_ready {
+        (
+            "blocked_by_catalog_coverage",
+            "toolkit global and both task-scoped views (task + task_importable) must be available",
+        )
+    } else if !barriers_ready || !task_visible {
+        (
+            "blocked_by_missing_context",
+            "barrier ledger or task summary is unavailable",
+        )
+    } else {
+        (
+            "eligible_for_manual_review",
+            "all read-only coverage checks passed; a gap suggestion still needs manual review and is never an automatic dispatch",
+        )
+    };
+    let gap_suggestion = json!({
+        "status": gap_status,
+        "automatic_dispatch_allowed": false,
+        "missing_math_tool_conclusion_allowed": missing_tool_allowed,
+        "reason": gap_reason,
+        "scope_note": "Zero hits are scope-limited. This diagnostic never creates tasks or leases.",
+    });
+    let project_entry = if let Some(error) = project_transport_error {
+        json!({
+            "status": "error",
+            "project_id": project_id,
+            "participation_eligibility": "not_evaluated",
+            "claimable_count": Value::Null,
+            "detail": error,
+        })
+    } else {
+        project_entry
     };
 
     let report = json!({
@@ -762,6 +978,7 @@ async fn main() -> ExitCode {
             "route_description": route_description,
             "parity_class": options.get("parity_class"),
             "shift_regime": options.get("shift_regime"),
+            "project_id": project_id,
         },
         "success_cases": {
             "status": success_state,
@@ -855,13 +1072,24 @@ async fn main() -> ExitCode {
                 && visible("search_toolkit_catalog")
                 && visible("check_route_barriers"),
         },
+        "project_entry": project_entry,
+        "gap_suggestion": gap_suggestion,
         "coverage": {
+            "success_cases_status": success_state,
             "success_cases_full_corpus": success_full,
+            "success_cases_positive_hits": success_positive_hits,
+            "success_cases_zero_hits_in_scope": success_zero_scope,
             "toolkit_global_available": toolkit_global_ready,
-            "toolkit_task_available": toolkit_task_ready,
+            "toolkit_task_available": toolkit_task_available,
+            "toolkit_task_importable_available": toolkit_task_importable_available,
+            "toolkit_task_ready": toolkit_task_ready,
+            "toolkit_task_scope_status": toolkit_task_scope_status,
             "barrier_ledger_available": barriers_ready,
             "task_summary_visible": task_visible,
+            "project_entry_visible": project_visible,
             "missing_math_tool_conclusion_allowed": missing_tool_allowed,
+            "automatic_dispatch_allowed": false,
+            "gap_suggestion_status": gap_status,
             "reason": reason,
         },
     });
@@ -891,4 +1119,53 @@ async fn main() -> ExitCode {
     }
     println!("{pretty}");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_entry_distinguishes_visible_pending_unavailable_and_unauthorized() {
+        let pending = json!({"projects": [{
+            "project_id": "parity-725",
+            "display_name": "p",
+            "version": "2026-12-18",
+            "binding_status": "pending",
+            "task_bindings": [],
+            "work_count_status": "not_evaluated",
+            "scope_note": "read-only"
+        }]});
+        let entry = project_entry(&pending, 200, "parity-725");
+        assert_eq!(entry["status"], "visible");
+        assert_eq!(entry["binding_status"], "pending");
+        assert_eq!(entry["participation_eligibility"], "not_evaluated");
+        assert!(entry["claimable_count"].is_null());
+        assert_eq!(
+            project_entry(&pending, 404, "parity-725")["status"],
+            "unavailable"
+        );
+        assert_eq!(
+            project_entry(&pending, 401, "parity-725")["status"],
+            "unauthorized"
+        );
+        assert_eq!(
+            project_entry(&pending, 200, "other")["status"],
+            "not_visible"
+        );
+    }
+
+    #[test]
+    fn success_status_keeps_real_zero_hits_separate_from_fixture_and_unavailable() {
+        let builtin = json!({"available": true, "using_builtin_fixture": true, "hint": "sample"});
+        assert_eq!(success_status(&builtin).0, "builtin_fixture_only");
+        let zero = json!({"available": true, "using_builtin_fixture": false, "total_matches": 0});
+        assert_eq!(success_status(&zero).0, "real_index_zero_hits");
+        let hits = json!({"available": true, "using_builtin_fixture": false, "total_matches": 2});
+        assert_eq!(success_status(&hits).0, "real_index_hits");
+        assert_eq!(
+            success_status(&json!({"_jsonrpc_error": {"code": -32000}})).0,
+            "error"
+        );
+    }
 }

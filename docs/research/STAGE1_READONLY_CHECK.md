@@ -55,9 +55,27 @@ cargo run --locked -p pm-service --example research_readonly_check -- \
   快照提供，二者必须分开看。
 - `barriers.status`：`no_barrier_matches_in_scope` 只表示本次作用域未命中，不是数学
   上不存在障碍；`barrier_matches` 必须结合 `filtered_out_by_scope` 与作用域参数解释。
-- `coverage.missing_math_tool_conclusion_allowed`：只有成功案例真实索引、目录（全局与
-  任务）、障碍账本和任务摘要都可用时才为 `true`。否则报告保留局部结果并给出
-  `reason`，禁止据此自动创建「缺少数学工具」结论。
+- `coverage` 把状态拆开：`success_cases_full_corpus` 与
+  `success_cases_positive_hits` / `success_cases_zero_hits_in_scope` 分开；
+  `toolkit_global_available`、`toolkit_task_available`、
+  `toolkit_task_importable_available` 分别记录，`toolkit_task_ready` 要求
+  **task 与 task_importable 两者同时可用**（单独一个只记 `partial`），
+  `toolkit_task_scope_status` 为 `complete` / `partial` / `unavailable`；
+  另有 `barrier_ledger_available`、`task_summary_visible`、`project_entry_visible`。
+  `missing_math_tool_conclusion_allowed` 只在**真实索引有正命中**、目录全局与两种任务
+  查询、障碍账本、任务摘要都可用时为 `true`；真实零命中只说明所查作用域无命中，
+  不能据此说缺少数学工具。旧字段保留作向后兼容诊断。
+- `project_entry`（独立于数据覆盖）：调用同一 Host 的只读
+  `GET /api/research/projects`，状态为 `visible` / `not_visible` / `unauthorized` /
+  `unavailable` / `error`；只展示 `binding_status`、任务绑定和
+  `participation_eligibility="not_evaluated"`，`claimable_count=null`。它不把
+  “项目页面可见”当成“可领取”，也不把授权不足混入数据源降级。
+- `gap_suggestion`（独立于项目参与资格与数据覆盖）：`status` 为
+  `blocked_by_authorization` / `blocked_by_data_source` / `blocked_by_zero_scope` /
+  `blocked_by_catalog_coverage` / `blocked_by_missing_context` /
+  `eligible_for_manual_review`；`automatic_dispatch_allowed` 固定为 `false`。
+  即使 `eligible_for_manual_review` 也只表示“可人工复核的缺口建议”，不自动创建任务，
+  也不能成为自动发单依据。
 
 `direct_import_candidates` 只计数 `reuse_mode=direct_import` 的条目；目录命中本身不等于
 已复用成功，仍需目标环境实际调用并核对验证器/导入白名单。研究/文献条目与证明导入
@@ -71,7 +89,8 @@ cargo run --locked -p pm-service --example research_readonly_check -- \
 - **只有样例**：先检查 Host 进程的 `PM_SUCCESS_CORPUS_INDEX` 是否指向已校验索引；
   未能确认部署配置时，记录 `builtin_fixture_only` 并补部署，不要改写数学结论。
 - **目录不可用**：检查 Host 的 `PROOFMESH_TOOLKIT_CATALOG` 是否指向健康快照；
-  本地不可用但兼容上游存在时，任务级查询应转发上游，全局查询仍会返回本地不可用。
+  现有契约要求本地目录可用后，带任务查询才转发兼容上游；本地目录未配置时任务查询
+  返回本地 unavailable。
 - **权限错误**：`get_task_summary` 对非 Planner 可能返回 `planner role required`；
   这是角色边界，不是任务不存在。`list_exploration` 空单也不代表当前凭据可认领。
 - **传输/协议错误**：工具以非零退出停止；检查 URL、凭据有效期和与 Host 版本的

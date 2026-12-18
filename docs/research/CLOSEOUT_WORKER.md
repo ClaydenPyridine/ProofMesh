@@ -64,6 +64,37 @@ $BIN retrieve --query "Vaughan reflected fixed_h"
 同一 `work_id` 的交接恢复可以越过同指纹的待审去重；普通新尝试会被
 `duplicate_delivery_pending_review` 阻止，且所有尝试都记入共享 ledger。
 
+### 调用/时限语义（硬上限）
+
+- `--max-calls N`：本次 Worker 进程从启动开始发出的**全部 HTTP 请求**上限（含
+  `GET /api/health`、`GET /api/research/projects`、启动对账读、task list、claim、
+  publish、readback 和所有重试尝试）；每次请求发出前检查，达到 N 后不会再发出任何
+  HTTP 请求。默认 16。
+- 发起认领前必须预留**整单收尾预算**：一次完整工单在 claim 之后固定需要 9 个请求
+  （claim、work events、context、observation、complete、pre-handoff events、
+  handoff、handoff readback、最终 orders）；再接上前置 task list 共 10 个。剩余额度
+  不足时在认领前以 `budget_below_claim_reserve` 停止（例如仅有 3 个总调用时不会发起
+  claim，而是完成启动读取后停止；13 个总调用可完成且仅完成 1 张单）。
+- `--max-minutes M`：本次进程的绝对墙钟截止时间（从启动读取开始计时）；每个请求发出前
+  检查截止时间，并用剩余时间作为请求超时；认领前同样要求至少剩余
+  `ITEM_TIME_RESERVE_SECS`（5 秒）的收尾余量。预算不是 token 计费上限，真实模型
+  token 消耗仍需独立计量。
+
+### 启动恢复/对账
+
+- 进程启动、取得状态锁并载入本实例状态后，若 `pending` 非空，先按服务端事件对账：
+  `claim_exploration` pending 需要找到本实例、本 `work_id`、严格晚于
+  `before_event_id` 的唯一 `claimed` 事件；`handoff` pending 需要找到唯一对应
+  `handoff` 事件并回读订单状态。成功后清 pending、按原回执计数/交接；有歧义或找不到
+  事件时保留 pending 并拒绝新单。
+- 对账后若 Host 仍有本成员的活跃租约：若该租约属于本实例且已在状态中计数，则不发起
+  新 claim，直接续做完该工单（读上下文、报告、handoff、记录交付 ledger）；若租约
+  未与该实例状态对上、或存在多份活跃租约，则拒绝新 claim 并要求人工核查。只读模式下
+  返回 `active_lease_reconciled_read_only`。
+- 丢失 `claim_exploration` 响应的重启会返回 `recovered_leases=1`、不重复 claim、交付
+  ledger 一条记录；丢失 `handoff` 响应的重启会补记待审交付，并在 `--max-items 2`
+  时只对新工单发起 claim，不会重新认领已 handoff 的 work_id。
+
 ## 安全与恢复边界
 
 - 一个进程一个身份/一个 `instance_id`，`--instance-id` 必须属于该 token 的

@@ -20,6 +20,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MODEL_ID: &str = "gpt-5.4";
 const HARNESS: &str = "deepseek-harness";
+/// Calls made by one complete item after the prospective claim: claim, work
+/// events readback, context read, observation, complete, pre-handoff events,
+/// handoff, handoff readback and final order refresh.
+const ITEM_CALLS_AFTER_CLAIM: u32 = 9;
+/// One task-list call before the prospective claim plus the post-claim calls.
+const ITEM_CALLS_INCLUDING_LIST: u32 = 10;
+const ITEM_TIME_RESERVE_SECS: u64 = 5;
 const HELP: &str = "\
 closeout-worker — one member/process exploration worker (#725 Closeout A)
 
@@ -52,8 +59,13 @@ OPTIONS:
   --ledger PATH         shared cross-member delivery/inbox ledger (default DIR/shared-ledger.json)
   --purpose P           new | repair | new_evidence | new_version | independent_reproduce | handover_recovery
   --max-items N         default 1; explicit limited loop allows 1..=2
-  --max-calls N         hard network/tool call cap; finish reserve is kept (default 16)
-  --max-minutes N       hard elapsed wall-time cap (default 8)
+  --max-calls N         hard cap on ALL HTTP requests this invocation sends, from
+                        startup through handoff/readback (default 16); a claim is
+                        only started when a full post-claim reserve (9 requests)
+                        remains, and no request is sent past N
+  --max-minutes N       hard wall-clock cap for this invocation (default 8); each
+                        request is checked against the absolute deadline and
+                        bounded by the remaining time
   --allow-write         explicit isolated-write opt-in; without it once/run are read-only plans
   --trace PATH          append sanitized call/result trace JSONL
   --query TEXT          query for the retrieve command
@@ -235,10 +247,18 @@ struct Mcp {
     token: String,
     next_id: std::sync::atomic::AtomicU64,
     attempts: std::sync::atomic::AtomicU64,
+    max_calls: u32,
+    deadline: Instant,
 }
 
 impl Mcp {
-    fn new(server: &str, token: String) -> Result<Self, String> {
+    fn new(
+        server: &str,
+        token: String,
+        max_calls: u32,
+        max_minutes: u64,
+        started: Instant,
+    ) -> Result<Self, String> {
         let base = server
             .trim_end_matches('/')
             .trim_end_matches("/mcp")
@@ -254,7 +274,38 @@ impl Mcp {
             token,
             next_id: Default::default(),
             attempts: Default::default(),
+            max_calls,
+            deadline: started + Duration::from_secs(max_minutes.saturating_mul(60)),
         })
+    }
+
+    fn remaining_time(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    fn guard_before_call(&self, label: &str) -> Result<(), String> {
+        let used = self.attempts.load(std::sync::atomic::Ordering::Relaxed);
+        if used >= u64::from(self.max_calls) {
+            return Err(format!(
+                "call_budget_exhausted_before_{label}: used={used} hard_max_calls={}",
+                self.max_calls
+            ));
+        }
+        if self.remaining_time().is_zero() {
+            return Err(format!(
+                "time_limit_exhausted_before_{label}: remaining_secs=0 hard_max_minutes_elapsed={}",
+                self.deadline.elapsed().as_secs()
+            ));
+        }
+        Ok(())
+    }
+
+    fn request_timeout(&self, label: &str) -> Result<Duration, String> {
+        let remaining = self.remaining_time();
+        if remaining.is_zero() {
+            return Err(format!("time_limit_exhausted_before_{label}"));
+        }
+        Ok(remaining.min(Duration::from_secs(20)))
     }
 
     fn count_attempt(&self) -> u64 {
@@ -267,16 +318,15 @@ impl Mcp {
         self.attempts.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn reset_attempts(&self) {
-        self.attempts.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-
     async fn get_json(&self, path: &str) -> Result<(u16, Value), String> {
+        self.guard_before_call("get_json")?;
+        let timeout = self.request_timeout("get_json")?;
         self.count_attempt();
         let response = self
             .http
             .get(format!("{}{path}", self.base))
             .bearer_auth(&self.token)
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| format!("GET {path}: {e}"))?;
@@ -292,11 +342,14 @@ impl Mcp {
     }
 
     async fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        self.guard_before_call(tool)?;
+        let timeout = self.request_timeout(tool)?;
         self.count_attempt();
         let id = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let response = self.http.post(format!("{}/mcp", self.base)).bearer_auth(&self.token)
+            .timeout(timeout)
             .json(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":arguments}}))
             .send().await.map_err(|e| format!("{tool} transport: {e}"))?;
         let status = response.status();
@@ -334,6 +387,8 @@ impl Mcp {
     }
 
     async fn tools(&self) -> Result<Vec<String>, String> {
+        self.guard_before_call("tools/list")?;
+        let timeout = self.request_timeout("tools/list")?;
         self.count_attempt();
         let id = self
             .next_id
@@ -342,6 +397,7 @@ impl Mcp {
             .http
             .post(format!("{}/mcp", self.base))
             .bearer_auth(&self.token)
+            .timeout(timeout)
             .json(&json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{}}))
             .send()
             .await
@@ -509,10 +565,9 @@ fn read_token(args: &Args) -> Result<String, String> {
 }
 
 fn budget(args: &Args) -> Result<LoopBudget, String> {
-    let b = LoopBudget::limited_loop(args.max_items, args.max_calls, args.max_minutes)?;
-    b.validate_for_auto_start()?;
-    let mut b = b;
-    b.max_items = args.max_items;
+    let mut b = LoopBudget::limited_loop(args.max_items, args.max_calls, args.max_minutes)?;
+    b.reserve_calls = ITEM_CALLS_INCLUDING_LIST;
+    b.reserve_seconds = ITEM_TIME_RESERVE_SECS;
     Ok(b)
 }
 
@@ -532,14 +587,33 @@ fn load_state_for_run(
     }
 }
 
-fn sync_attempts(state: &mut LoopState, mcp: &Mcp) {
-    let total = u32::try_from(mcp.attempts()).unwrap_or(u32::MAX);
-    let current = state.counters.network_calls;
-    if total > current {
-        for _ in current..total {
-            state.note_network_call();
-        }
+fn attempts_u32(mcp: &Mcp) -> u32 {
+    u32::try_from(mcp.attempts()).unwrap_or(u32::MAX)
+}
+
+fn sync_attempts(state: &mut LoopState, mcp: &Mcp, recorded: &mut u64) {
+    let total = mcp.attempts();
+    let delta = total.saturating_sub(*recorded);
+    for _ in 0..delta {
+        state.note_network_call();
     }
+    *recorded = total;
+}
+
+fn sync_elapsed(state: &mut LoopState, start: Instant, recorded: &mut u64) {
+    let now = start.elapsed().as_secs();
+    if now > *recorded {
+        state.add_elapsed(now - *recorded);
+        *recorded = now;
+    }
+}
+
+fn claim_call_reserve_ok(calls_used: u32, max_calls: u32) -> bool {
+    max_calls.saturating_sub(calls_used) >= ITEM_CALLS_AFTER_CLAIM
+}
+
+fn full_item_call_reserve_ok(calls_used: u32, max_calls: u32) -> bool {
+    max_calls.saturating_sub(calls_used) >= ITEM_CALLS_INCLUDING_LIST
 }
 
 fn write_json(value: &Value) -> ExitCode {
@@ -658,7 +732,390 @@ fn aux_command(args: &Args) -> Result<Value, String> {
     }
 }
 
+async fn fetch_task_listing(mcp: &Mcp, task_id: &str, after_work_id: u64) -> Result<Value, String> {
+    mcp.call(
+        "list_exploration",
+        json!({"task_id": task_id, "after_work_id": after_work_id, "since_id": 0, "limit": 100}),
+    )
+    .await
+}
+
+async fn fetch_work_events(mcp: &Mcp, work_id: u64) -> Result<Vec<Value>, String> {
+    let listed = mcp
+        .call(
+            "list_exploration",
+            json!({"work_id": work_id, "since_id": 0, "limit": 100}),
+        )
+        .await?;
+    Ok(listed["events"].as_array().cloned().unwrap_or_default())
+}
+
+fn event_matches_claim(event: &Value, pending: &PendingWrite, work_id: Option<u64>) -> bool {
+    event["kind"] == "claimed"
+        && event["agent"].as_str() == Some(pending.agent_id.as_str())
+        && event["event_id"]
+            .as_u64()
+            .is_some_and(|id| id > pending.before_event_id)
+        && (pending.epoch.is_none() || event["epoch"].as_u64() == pending.epoch)
+        && (work_id.is_none()
+            || event.get("work_id").and_then(Value::as_u64).is_none()
+            || event.get("work_id").and_then(Value::as_u64) == work_id)
+}
+
+/// Reconcile a pending write persisted before a crash. It returns a reconciled
+/// claim receipt (so the caller can finish that active lease) or `None` after
+/// reconciling a handoff. If server evidence is absent/ambiguous, pending is
+/// left intact and no new claim is permitted.
+async fn reconcile_disk_pending(
+    mcp: &Mcp,
+    args: &Args,
+    binding: &Binding,
+    state: &mut LoopState,
+    state_path: &Path,
+    ledger_path: &Path,
+    orders: &[Value],
+) -> Result<Option<LoopReceipt>, String> {
+    let Some(pending) = state.pending.clone() else {
+        return Ok(None);
+    };
+    if pending.agent_id != args.instance_id {
+        return Err("pending agent_id does not match this instance; refusing new claim".into());
+    }
+    if let Some(task_id) = &pending.task_id {
+        if !state.scope.task_ids.iter().any(|task| task == task_id) {
+            return Err(
+                "pending task is outside the authorized loop scope; refusing new claim".into(),
+            );
+        }
+    }
+    match pending.kind.as_str() {
+        "claim_exploration" => {
+            let Some(work_id) = pending.work_id else {
+                return Err("pending claim_exploration has no work_id; refusing new claim".into());
+            };
+            let events = fetch_work_events(mcp, work_id).await?;
+            let matches: Vec<&Value> = events
+                .iter()
+                .filter(|event| event_matches_claim(event, &pending, Some(work_id)))
+                .collect();
+            if matches.is_empty() {
+                return Err(format!(
+                    "pending_claim_not_found_on_server: work_id={work_id}; pending retained and new claim refused"
+                ));
+            }
+            if matches.len() > 1 {
+                return Err(format!(
+                    "pending_claim_ambiguous_on_server: work_id={work_id} matches={}; pending retained",
+                    matches.len()
+                ));
+            }
+            let event = matches[0];
+            let epoch = event["epoch"]
+                .as_u64()
+                .ok_or("reconciled claimed event missing epoch")?;
+            let event_id = event["event_id"]
+                .as_u64()
+                .ok_or("reconciled claimed event missing event_id")?;
+            let task_id = pending
+                .task_id
+                .clone()
+                .unwrap_or_else(|| binding.task_id.clone());
+            let receipt = LoopReceipt {
+                work_id,
+                task_id,
+                agent_id: args.instance_id.clone(),
+                instance_id: args.instance_id.clone(),
+                epoch,
+                event_id,
+                result_kind: "claimed".into(),
+                handed_off: false,
+            };
+            if !state.reconcile(&receipt) {
+                return Err("pending_claim_reconcile_ambiguous; pending retained".into());
+            }
+            state.record_receipt(&receipt)?;
+            let max_event = events
+                .iter()
+                .filter_map(|event| event["event_id"].as_u64())
+                .max()
+                .unwrap_or(event_id);
+            if max_event >= state.cursors.since_id {
+                state.advance_event_cursor(max_event)?;
+            }
+            state.save_atomic(state_path)?;
+            Ok(Some(receipt))
+        }
+        "handoff" => {
+            let work_id = pending
+                .work_id
+                .ok_or("pending handoff missing work_id; pending retained")?;
+            let epoch = pending
+                .epoch
+                .ok_or("pending handoff missing epoch; pending retained")?;
+            let events = fetch_work_events(mcp, work_id).await?;
+            let matches: Vec<&Value> = events
+                .iter()
+                .filter(|event| {
+                    event["kind"] == "handoff"
+                        && event["epoch"].as_u64() == Some(epoch)
+                        && event["agent"].as_str() == Some(pending.agent_id.as_str())
+                        && event["event_id"]
+                            .as_u64()
+                            .is_some_and(|id| id > pending.before_event_id)
+                })
+                .collect();
+            if matches.is_empty() {
+                return Err(format!(
+                    "pending_handoff_not_found_on_server: work_id={work_id} epoch={epoch}; pending retained and new claim refused"
+                ));
+            }
+            if matches.len() > 1 {
+                return Err(format!(
+                    "pending_handoff_ambiguous_on_server: work_id={work_id} epoch={epoch}; pending retained"
+                ));
+            }
+            let event = matches[0];
+            let event_id = event["event_id"]
+                .as_u64()
+                .ok_or("reconciled handoff event missing event_id")?;
+            let order_after = if let Some(order) = orders
+                .iter()
+                .find(|order| order["work_id"].as_u64() == Some(work_id))
+            {
+                order.clone()
+            } else {
+                let listed = fetch_task_listing(mcp, &binding.task_id, 0).await?;
+                listed["orders"]
+                    .as_array()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .find(|order| order["work_id"].as_u64() == Some(work_id))
+                    })
+                    .cloned()
+                    .ok_or("reconciled handoff order missing from task listing")?
+            };
+            let task_id = pending
+                .task_id
+                .clone()
+                .unwrap_or_else(|| binding.task_id.clone());
+            let receipt = LoopReceipt {
+                work_id,
+                task_id,
+                agent_id: args.instance_id.clone(),
+                instance_id: args.instance_id.clone(),
+                epoch,
+                event_id,
+                result_kind: "handoff".into(),
+                handed_off: true,
+            };
+            if !state.reconcile(&receipt) {
+                return Err("pending_handoff_reconcile_ambiguous; pending retained".into());
+            }
+            state.confirm_handoff_readback(order_after["status"].as_str().unwrap_or("UNKNOWN"))?;
+            state.advance_work_cursor(work_id)?;
+            let max_event = events
+                .iter()
+                .filter_map(|event| event["event_id"].as_u64())
+                .max()
+                .unwrap_or(event_id);
+            if max_event >= state.cursors.since_id {
+                state.advance_event_cursor(max_event)?;
+            }
+            state.save_atomic(state_path)?;
+            let _guard = LedgerGuard::acquire(ledger_path)?;
+            let mut ledger = SharedLedger::load(ledger_path)?;
+            if !ledger
+                .deliveries
+                .iter()
+                .any(|delivery| delivery.work_id == work_id && delivery.epoch == epoch)
+            {
+                let version = order_after["version"].as_u64().unwrap_or(0);
+                let direction =
+                    normalize_direction(order_after["direction"].as_str().unwrap_or(""));
+                let input_fp = sha(&json!({
+                    "task_id": binding.task_id,
+                    "node": order_after["node_id"],
+                    "version": version
+                }));
+                ledger.record_delivery(Delivery {
+                    project_id: args.project_id.clone(),
+                    task_id: binding.task_id.clone(),
+                    target_version: version,
+                    direction,
+                    input_fingerprint: input_fp,
+                    attempt_purpose: "recovered_handoff".into(),
+                    work_id,
+                    member_id: state.scope.member_id.clone(),
+                    instance_id: args.instance_id.clone(),
+                    epoch,
+                    event_ids: vec![event_id],
+                    status: DELIVERED_PENDING_REVIEW.into(),
+                    created_at: now(),
+                })?;
+                ledger.save_atomic(ledger_path)?;
+            }
+            Ok(None)
+        }
+        other => Err(format!(
+            "unsupported pending kind {other}; pending retained and new claim refused"
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_claim_to_handoff(
+    mcp: &Mcp,
+    args: &Args,
+    binding: &Binding,
+    member: &str,
+    state: &mut LoopState,
+    state_path: &Path,
+    ledger_path: &Path,
+    trace: &Trace,
+    work_id: u64,
+    epoch: u64,
+    version: u64,
+    direction: &str,
+    input_fp: &str,
+    claim_receipt: &LoopReceipt,
+) -> Result<Value, String> {
+    let context = mcp
+        .call(
+            "read_exploration_context",
+            json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "limit": 30}),
+        )
+        .await?;
+    let (text, evidence) = report(member, work_id, epoch, &context, None);
+    let obs = mcp
+        .call(
+            "publish_exploration",
+            json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "category": "observation", "content": text}),
+        )
+        .await?;
+    let obs_id = obs["event_id"].as_u64().ok_or("observation event id")?;
+    let complete = mcp
+        .call(
+            "publish_exploration",
+            json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "category": "complete", "content": "CI725 worker complete report; lease remains until handoff"}),
+        )
+        .await?;
+    let complete_id = complete["event_id"].as_u64().ok_or("complete event id")?;
+    let before = mcp
+        .call(
+            "list_exploration",
+            json!({"work_id": work_id, "since_id": 0, "limit": 100}),
+        )
+        .await?;
+    let before_max = before["events"]
+        .as_array()
+        .and_then(|a| a.iter().filter_map(|e| e["event_id"].as_u64()).max())
+        .unwrap_or(complete_id);
+    if before_max >= state.cursors.since_id {
+        state.advance_event_cursor(before_max)?;
+    }
+    state.mark_pending(PendingWrite {
+        kind: "handoff".into(),
+        work_id: Some(work_id),
+        task_id: Some(binding.task_id.clone()),
+        agent_id: args.instance_id.clone(),
+        epoch: Some(epoch),
+        request_id: format!("handoff-{work_id}-{epoch}"),
+        expected_marker: "handoff".into(),
+        before_event_id: before_max,
+        created_at: now(),
+        attempts: 1,
+    });
+    state.save_atomic(state_path)?;
+    trace.record(
+        "handoff_attempt",
+        json!({"work_id": work_id, "epoch": epoch, "attempt": 1}),
+    );
+    let _handoff = mcp
+        .call(
+            "publish_exploration",
+            json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "category": "handoff", "content": "CI725 worker handoff; evidence/source/next step in observation"}),
+        )
+        .await?;
+    let readback = mcp
+        .call(
+            "list_exploration",
+            json!({"work_id": work_id, "since_id": before_max, "limit": 100}),
+        )
+        .await?;
+    let handoff_event = readback["events"]
+        .as_array()
+        .and_then(|a| {
+            a.iter().find(|e| {
+                e["kind"] == "handoff"
+                    && e["epoch"].as_u64() == Some(epoch)
+                    && e["agent"].as_str() == Some(args.instance_id.as_str())
+            })
+        })
+        .cloned()
+        .ok_or("handoff readback missing")?;
+    let handoff_receipt = LoopReceipt {
+        work_id,
+        task_id: binding.task_id.clone(),
+        agent_id: args.instance_id.clone(),
+        instance_id: args.instance_id.clone(),
+        epoch,
+        event_id: handoff_event["event_id"]
+            .as_u64()
+            .ok_or("handoff event id")?,
+        result_kind: "handoff".into(),
+        handed_off: true,
+    };
+    if !state.reconcile(&handoff_receipt) {
+        return Err("handoff pending not reconciled".into());
+    }
+    let orders_after = fetch_task_listing(mcp, &binding.task_id, 0).await?;
+    let order_after = orders_after["orders"]
+        .as_array()
+        .and_then(|a| a.iter().find(|o| o["work_id"].as_u64() == Some(work_id)))
+        .cloned()
+        .ok_or("order missing after handoff")?;
+    state.confirm_handoff_readback(order_after["status"].as_str().unwrap_or("UNKNOWN"))?;
+    state.advance_work_cursor(work_id)?;
+    state.advance_event_cursor(handoff_receipt.event_id)?;
+    state.save_atomic(state_path)?;
+    let _guard = LedgerGuard::acquire(ledger_path)?;
+    let mut ledger = SharedLedger::load(ledger_path)?;
+    ledger.record_delivery(Delivery {
+        project_id: args.project_id.clone(),
+        task_id: binding.task_id.clone(),
+        target_version: version,
+        direction: direction.to_string(),
+        input_fingerprint: input_fp.to_string(),
+        attempt_purpose: args.purpose.clone(),
+        work_id,
+        member_id: member.to_string(),
+        instance_id: args.instance_id.clone(),
+        epoch,
+        event_ids: vec![
+            claim_receipt.event_id,
+            obs_id,
+            complete_id,
+            handoff_receipt.event_id,
+        ],
+        status: DELIVERED_PENDING_REVIEW.into(),
+        created_at: now(),
+    })?;
+    ledger.save_atomic(ledger_path)?;
+    Ok(json!({
+        "work_id": work_id,
+        "epoch": epoch,
+        "claim_event": claim_receipt.event_id,
+        "observation_event": obs_id,
+        "complete_event": complete_id,
+        "handoff_event": handoff_receipt.event_id,
+        "status_after_handoff": order_after["status"],
+        "evidence_sha256": evidence
+    }))
+}
+
 async fn run_remote(args: &Args) -> Result<Value, String> {
+    let started = Instant::now();
     if args.instance_id.trim().is_empty() {
         return Err("--instance-id is required".into());
     }
@@ -666,7 +1123,13 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
         return Err("--server is required".into());
     }
     let token = read_token(args)?;
-    let mcp = Mcp::new(&args.server, token)?;
+    let mcp = Mcp::new(
+        &args.server,
+        token,
+        args.max_calls,
+        args.max_minutes,
+        started,
+    )?;
     let trace = Trace {
         path: args.trace.clone(),
     };
@@ -788,7 +1251,6 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
     if paused_marker.exists() {
         return Ok(json!({"ok": true, "stopped": "paused", "claims": 0}));
     }
-    let b = budget(args)?;
     let _state_lock = StateLock::acquire(&state_path)?;
     let mut state = load_state_for_run(
         &state_path,
@@ -797,26 +1259,197 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
         &args.instance_id,
         host_active_lease,
     )?;
-    let start = Instant::now();
-    mcp.reset_attempts();
     let max_items = args.max_items;
     let mut claimed = 0;
+    let mut recovered_leases = 0usize;
     let mut trace_rows = Vec::new();
     let mut stop_reason = "max_items_or_budget".to_string();
+    let mut recorded_calls = 0u64;
+    let mut recorded_elapsed = 0u64;
+    sync_attempts(&mut state, &mcp, &mut recorded_calls);
+    sync_elapsed(&mut state, started, &mut recorded_elapsed);
+    // A pending write on disk must be reconciled against server events before
+    // this invocation may select or claim a new order.
+    let pending_claim = if state.pending.is_some() {
+        let reconciled = reconcile_disk_pending(
+            &mcp,
+            args,
+            &binding,
+            &mut state,
+            &state_path,
+            &ledger_path,
+            &orders,
+        )
+        .await?;
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
+        sync_elapsed(&mut state, started, &mut recorded_elapsed);
+        reconciled
+    } else {
+        None
+    };
+    let active_orders: Vec<Value> = orders
+        .iter()
+        .filter(|order| order["status"] == "LEASED" && order["operator"] == member.as_str())
+        .cloned()
+        .collect();
+    if active_orders.len() > 1 {
+        return Err(
+            "multiple_active_leases_for_member_require_manual_review; refusing new claim".into(),
+        );
+    }
+    let active_order = active_orders.first().cloned();
+    let mut active_receipt = pending_claim;
+    if let Some(order) = &active_order {
+        let work_id = order["work_id"]
+            .as_u64()
+            .ok_or("active lease order missing work_id")?;
+        let epoch = order["epoch"]
+            .as_u64()
+            .ok_or("active lease order missing epoch")?;
+        let key = format!("{work_id}:{}:{epoch}", args.instance_id);
+        if !state.counted_leases.contains(&key) {
+            let Some(receipt) = active_receipt
+                .as_ref()
+                .filter(|receipt| receipt.work_id == work_id && receipt.epoch == epoch)
+            else {
+                return Err(format!(
+                    "host_has_active_lease_unreconciled: work_id={work_id} epoch={epoch}; refusing new claim"
+                ));
+            };
+            let _ = receipt;
+        } else if active_receipt.is_none() {
+            if state.status == "handed_off" {
+                return Err("host_active_lease_but_state_handed_off_requires_manual_review".into());
+            }
+            let events = fetch_work_events(&mcp, work_id).await?;
+            sync_attempts(&mut state, &mcp, &mut recorded_calls);
+            let claimed = events
+                .iter()
+                .rev()
+                .find(|event| {
+                    event["kind"] == "claimed"
+                        && event["epoch"].as_u64() == Some(epoch)
+                        && event["agent"].as_str() == Some(args.instance_id.as_str())
+                })
+                .cloned()
+                .ok_or("active lease claimed event missing on server")?;
+            active_receipt = Some(LoopReceipt {
+                work_id,
+                task_id: state
+                    .scope
+                    .task_ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| binding.task_id.clone()),
+                agent_id: args.instance_id.clone(),
+                instance_id: args.instance_id.clone(),
+                epoch,
+                event_id: claimed["event_id"]
+                    .as_u64()
+                    .ok_or("active lease claimed event missing event_id")?,
+                result_kind: "claimed".into(),
+                handed_off: false,
+            });
+        }
+    } else if active_receipt.is_some() {
+        return Err(
+            "reconciled_claim_has_no_active_lease_requires_manual_review; refusing new claim"
+                .into(),
+        );
+    } else if state.status == "running" {
+        return Err(
+            "state_running_without_active_lease_requires_manual_review; refusing new claim".into(),
+        );
+    }
+    if let (Some(order), Some(claim_receipt)) = (active_order, active_receipt) {
+        let work_id = order["work_id"]
+            .as_u64()
+            .ok_or("active lease order missing work_id")?;
+        let epoch = order["epoch"]
+            .as_u64()
+            .ok_or("active lease order missing epoch")?;
+        if !args.allow_write {
+            sync_attempts(&mut state, &mcp, &mut recorded_calls);
+            sync_elapsed(&mut state, started, &mut recorded_elapsed);
+            state.save_atomic(&state_path)?;
+            return Ok(json!({
+                "ok": true, "read_only": true, "stopped": "active_lease_reconciled_read_only",
+                "member": member, "instance_id": args.instance_id, "task_id": binding.task_id,
+                "reconciled_work_id": work_id, "reconciled_epoch": epoch,
+                "claims": 0, "stop_reason": "active_lease_reconciled_read_only",
+                "status": state.status, "pending_write": null,
+                "work_items_started": state.counters.work_items_started,
+                "calls_used_this_invocation": mcp.attempts()
+            }));
+        }
+        let version = order["version"].as_u64().unwrap_or(0);
+        let direction = normalize_direction(order["direction"].as_str().unwrap_or(""));
+        let input_fp =
+            sha(&json!({"task_id": binding.task_id, "node": order["node_id"], "version": version}));
+        let item = finish_claim_to_handoff(
+            &mcp,
+            args,
+            &binding,
+            &member,
+            &mut state,
+            &state_path,
+            &ledger_path,
+            &trace,
+            work_id,
+            epoch,
+            version,
+            &direction,
+            &input_fp,
+            &claim_receipt,
+        )
+        .await?;
+        recovered_leases += 1;
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
+        sync_elapsed(&mut state, started, &mut recorded_elapsed);
+        state.save_atomic(&state_path)?;
+        trace.record(
+            "item_done",
+            json!({
+                "recovered": true, "work_id": work_id, "epoch": epoch,
+                "claim_event": claim_receipt.event_id,
+                "observation_event": item["observation_event"],
+                "complete_event": item["complete_event"],
+                "handoff_event": item["handoff_event"],
+                "status_after_handoff": item["status_after_handoff"],
+                "evidence_sha256": item["evidence_sha256"],
+                "work_items_counted": state.counters.work_items_started,
+                "calls_used_this_invocation": mcp.attempts()
+            }),
+        );
+        trace_rows.push(json!({
+            "work_id": work_id, "direction": direction, "epoch": epoch,
+            "evidence_sha256": item["evidence_sha256"], "recovered": true
+        }));
+    }
     for _ in 0..max_items {
         if paused_marker.exists() {
             stop_reason = "paused".into();
             break;
         }
-        sync_attempts(&mut state, &mcp);
-        if !state.can_start_next_item(&b) {
-            stop_reason = "budget_or_finish_reserve".into();
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
+        sync_elapsed(&mut state, started, &mut recorded_elapsed);
+        if state.counters.work_items_started >= args.max_items {
+            stop_reason = "max_items_reached".into();
+            break;
+        }
+        let calls_used = attempts_u32(&mcp);
+        if !full_item_call_reserve_ok(calls_used, args.max_calls) {
+            stop_reason = "budget_below_claim_reserve".into();
+            break;
+        }
+        if mcp.remaining_time() < Duration::from_secs(ITEM_TIME_RESERVE_SECS) {
+            stop_reason = "time_below_claim_reserve".into();
             break;
         }
         // refresh after every item
         let listed = mcp.call("list_exploration", json!({"task_id": binding.task_id, "after_work_id": state.cursors.after_work_id, "since_id": 0, "limit": 100})).await
             .map_err(|e| format!("list_exploration: {e}"))?;
-        sync_attempts(&mut state, &mcp);
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
         state.save_atomic(&state_path)?;
         let orders = listed["orders"].as_array().cloned().unwrap_or_default();
         let ledger_guard = LedgerGuard::acquire(&ledger_path)?;
@@ -864,6 +1497,16 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
             trace_rows.push(json!({"work_id": work_id, "direction": direction, "planned": true}));
             break;
         }
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
+        sync_elapsed(&mut state, started, &mut recorded_elapsed);
+        if !claim_call_reserve_ok(attempts_u32(&mcp), args.max_calls) {
+            stop_reason = "budget_below_claim_reserve".into();
+            break;
+        }
+        if mcp.remaining_time() < Duration::from_secs(ITEM_TIME_RESERVE_SECS) {
+            stop_reason = "time_below_claim_reserve".into();
+            break;
+        }
         let version = order["version"].as_u64().unwrap_or(0);
         // Persist a pending claim record before the write.
         let mut pending_state = state.clone();
@@ -880,7 +1523,7 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
             attempts: 1,
         });
         pending_state.save_atomic(&state_path)?;
-        sync_attempts(&mut state, &mcp);
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
         trace.record(
             "claim_attempt",
             json!({"work_id": work_id, "attempt": 1, "purpose": args.purpose}),
@@ -931,119 +1574,68 @@ async fn run_remote(args: &Args) -> Result<Value, String> {
         )?;
         state.save_atomic(&state_path)?;
         claimed += 1;
-        let context = mcp.call("read_exploration_context", json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "limit": 30})).await?;
-        let (text, evidence) = report(&member, work_id, epoch, &context, None);
-        let obs = mcp.call("publish_exploration", json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "category": "observation", "content": text})).await?;
-        let obs_id = obs["event_id"].as_u64().ok_or("observation event id")?;
-        let complete = mcp.call("publish_exploration", json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "category": "complete", "content": "CI725 worker complete report; lease remains until handoff"})).await?;
-        let complete_id = complete["event_id"].as_u64().ok_or("complete event id")?;
-        let before = mcp
-            .call(
-                "list_exploration",
-                json!({"work_id": work_id, "since_id": 0, "limit": 100}),
-            )
-            .await?;
-        let before_max = before["events"]
-            .as_array()
-            .and_then(|a| a.iter().filter_map(|e| e["event_id"].as_u64()).max())
-            .unwrap_or(complete_id);
-        state.advance_event_cursor(before_max)?;
-        state.mark_pending(PendingWrite {
-            kind: "handoff".into(),
-            work_id: Some(work_id),
-            task_id: Some(binding.task_id.clone()),
-            agent_id: args.instance_id.clone(),
-            epoch: Some(epoch),
-            request_id: format!("handoff-{work_id}-{epoch}"),
-            expected_marker: "handoff".into(),
-            before_event_id: before_max,
-            created_at: now(),
-            attempts: 1,
-        });
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
+        let item = finish_claim_to_handoff(
+            &mcp,
+            args,
+            &binding,
+            &member,
+            &mut state,
+            &state_path,
+            &ledger_path,
+            &trace,
+            work_id,
+            epoch,
+            version,
+            &direction,
+            &input_fp,
+            &claim_receipt,
+        )
+        .await?;
+        sync_attempts(&mut state, &mcp, &mut recorded_calls);
+        sync_elapsed(&mut state, started, &mut recorded_elapsed);
         state.save_atomic(&state_path)?;
         trace.record(
-            "handoff_attempt",
-            json!({"work_id": work_id, "epoch": epoch, "attempt": 1}),
+            "item_done",
+            json!({
+                "work_id": work_id, "epoch": epoch,
+                "claim_event": claim_receipt.event_id,
+                "observation_event": item["observation_event"],
+                "complete_event": item["complete_event"],
+                "handoff_event": item["handoff_event"],
+                "status_after_handoff": item["status_after_handoff"],
+                "evidence_sha256": item["evidence_sha256"],
+                "work_items_counted": state.counters.work_items_started,
+                "network_calls": state.counters.network_calls,
+                "calls_used_this_invocation": mcp.attempts()
+            }),
         );
-        let _handoff = mcp.call("publish_exploration", json!({"work_id": work_id, "agent_id": args.instance_id, "epoch": epoch, "category": "handoff", "content": "CI725 worker handoff; evidence/source/next step in observation"})).await?;
-        let readback = mcp
-            .call(
-                "list_exploration",
-                json!({"work_id": work_id, "since_id": before_max, "limit": 100}),
-            )
-            .await?;
-        let handoff_event = readback["events"]
-            .as_array()
-            .and_then(|a| {
-                a.iter().find(|e| {
-                    e["kind"] == "handoff"
-                        && e["epoch"].as_u64() == Some(epoch)
-                        && e["agent"].as_str() == Some(args.instance_id.as_str())
-                })
-            })
-            .cloned()
-            .ok_or("handoff readback missing")?;
-        let handoff_receipt = LoopReceipt {
-            work_id,
-            task_id: binding.task_id.clone(),
-            agent_id: args.instance_id.clone(),
-            instance_id: args.instance_id.clone(),
-            epoch,
-            event_id: handoff_event["event_id"]
-                .as_u64()
-                .ok_or("handoff event id")?,
-            result_kind: "handoff".into(),
-            handed_off: true,
-        };
-        if !state.reconcile(&handoff_receipt) {
-            return Err("handoff pending not reconciled".into());
-        }
-        let orders_after = mcp.call("list_exploration", json!({"task_id": binding.task_id, "after_work_id": 0, "since_id": 0, "limit": 100})).await?;
-        let order_after = orders_after["orders"]
-            .as_array()
-            .and_then(|a| a.iter().find(|o| o["work_id"].as_u64() == Some(work_id)))
-            .cloned()
-            .ok_or("order missing after handoff")?;
-        state.confirm_handoff_readback(order_after["status"].as_str().unwrap_or("UNKNOWN"))?;
-        state.advance_work_cursor(work_id)?;
-        state.advance_event_cursor(handoff_receipt.event_id)?;
-        state.save_atomic(&state_path)?;
-        let mut ledger = SharedLedger::load(&ledger_path)?;
-        ledger.record_delivery(Delivery {
-            project_id: args.project_id.clone(),
-            task_id: binding.task_id.clone(),
-            target_version: version,
-            direction: direction.clone(),
-            input_fingerprint: input_fp.clone(),
-            attempt_purpose: args.purpose.clone(),
-            work_id,
-            member_id: member.clone(),
-            instance_id: args.instance_id.clone(),
-            epoch,
-            event_ids: vec![
-                claim_receipt.event_id,
-                obs_id,
-                complete_id,
-                handoff_receipt.event_id,
-            ],
-            status: DELIVERED_PENDING_REVIEW.into(),
-            created_at: now(),
-        })?;
-        ledger.save_atomic(&ledger_path)?;
-        sync_attempts(&mut state, &mcp);
-        trace.record("item_done", json!({"work_id": work_id, "epoch": epoch, "claim_event": claim_receipt.event_id, "observation_event": obs_id, "complete_event": complete_id, "handoff_event": handoff_receipt.event_id, "status_after_handoff": order_after["status"], "evidence_sha256": evidence, "work_items_counted": state.counters.work_items_started, "network_calls": state.counters.network_calls}));
-        trace_rows.push(json!({"work_id": work_id, "direction": direction, "epoch": epoch, "evidence_sha256": evidence}));
-        if start.elapsed().as_secs() >= args.max_minutes * 60 {
-            stop_reason = "time_cap".into();
+        trace_rows.push(json!({
+            "work_id": work_id, "direction": direction, "epoch": epoch,
+            "evidence_sha256": item["evidence_sha256"]
+        }));
+        if mcp.remaining_time() < Duration::from_secs(ITEM_TIME_RESERVE_SECS) {
+            stop_reason = "time_below_claim_reserve".into();
             break;
         }
     }
-    sync_attempts(&mut state, &mcp);
-    state.add_elapsed(start.elapsed().as_secs());
+    sync_attempts(&mut state, &mcp, &mut recorded_calls);
+    sync_elapsed(&mut state, started, &mut recorded_elapsed);
     state.save_atomic(&state_path)?;
-    Ok(
-        json!({"ok": true, "read_only": !args.allow_write, "member": member, "instance_id": args.instance_id, "task_id": binding.task_id, "claimed": claimed, "stop_reason": stop_reason, "work_items_started": state.counters.work_items_started, "network_calls": state.counters.network_calls, "status": state.status, "items": trace_rows}),
-    )
+    Ok(json!({
+        "ok": true, "read_only": !args.allow_write, "member": member,
+        "instance_id": args.instance_id, "task_id": binding.task_id,
+        "claimed": claimed, "recovered_leases": recovered_leases,
+        "stop_reason": stop_reason,
+        "work_items_started": state.counters.work_items_started,
+        "network_calls": state.counters.network_calls,
+        "calls_used_this_invocation": mcp.attempts(),
+        "max_calls": args.max_calls,
+        "remaining_calls_this_invocation": args.max_calls.saturating_sub(attempts_u32(&mcp)),
+        "elapsed_seconds_this_invocation": started.elapsed().as_secs(),
+        "max_minutes": args.max_minutes,
+        "status": state.status, "items": trace_rows
+    }))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1136,5 +1728,21 @@ mod tests {
         drop(guard);
         assert!(StateLock::acquire(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn call_budget_reserves_full_item_before_claim_and_never_uses_short_reserve() {
+        assert!(!full_item_call_reserve_ok(0, 9));
+        assert!(full_item_call_reserve_ok(0, 10));
+        assert!(!full_item_call_reserve_ok(3, 12));
+        assert!(full_item_call_reserve_ok(3, 13));
+        assert!(!claim_call_reserve_ok(1, 9));
+        assert!(claim_call_reserve_ok(1, 10));
+        assert!(!claim_call_reserve_ok(4, 12));
+        assert!(claim_call_reserve_ok(4, 13));
+        // Startup health + project + task list already used 3; max-calls 12
+        // cannot fund a complete item (needs 9 after the pre-claim list).
+        assert!(!full_item_call_reserve_ok(3, 12));
+        assert!(full_item_call_reserve_ok(3, 13));
     }
 }

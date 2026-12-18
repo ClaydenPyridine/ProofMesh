@@ -32,7 +32,9 @@
 - `maintainers`、`cost_hint`、`acceptance`、`recent_results`：成本提示、验收标准与
   最近成果摘要；
 - `task_bindings[]`：仅当服务端配置且 `enabled=true` 时展示；包含 `task_id`、
-  `node_scope`、`authorization_source`、`allowed_work_types`、`max_concurrent`；
+  `node_scope`、`authorization_recorded`、`allowed_work_types`、`max_concurrent`；
+  原始 `authorization_source` 只保留在服务端配置中，公开投影固定为
+  `authorization_source="redacted"`，不把内部审批文字暴露给仅有任务读权限的调用者；
 - `binding_status`：`pending`（待关联）或 `configured`（已配置绑定）；
 - `claimable_count` 固定为 `null`，`work_count_status="not_evaluated"`：当前接口没有
   可靠资格评估，不伪造“可领数”；界面显示“工作范围待核对”或可见数，资格以原任务页为准。

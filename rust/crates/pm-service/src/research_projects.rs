@@ -225,6 +225,20 @@ impl ResearchProjectCatalog {
                     .iter()
                     .filter(|binding| binding.enabled)
                     .collect();
+                let public_bindings: Vec<Value> = enabled_bindings
+                    .iter()
+                    .map(|binding| {
+                        json!({
+                            "task_id": binding.task_id,
+                            "node_scope": binding.node_scope,
+                            "authorization_source": "redacted",
+                            "authorization_recorded": true,
+                            "allowed_work_types": binding.allowed_work_types,
+                            "max_concurrent": binding.max_concurrent,
+                            "enabled": binding.enabled,
+                        })
+                    })
+                    .collect();
                 let binding_status = if enabled_bindings.is_empty() {
                     "pending"
                 } else {
@@ -247,7 +261,7 @@ impl ResearchProjectCatalog {
                     } else {
                         "任务已按服务端配置关联；可见性、资格、预算与租约仍以原任务页为准。"
                     },
-                    "task_bindings": enabled_bindings,
+                    "task_bindings": public_bindings,
                     "claimable_count": Value::Null,
                     "work_count_status": "not_evaluated",
                     "scope_note": "本接口只读；不凭标签推断权限，不自动领取或发单。",
@@ -320,6 +334,12 @@ mod tests {
         assert_eq!(project["binding_status"], "configured");
         assert_eq!(project["task_bindings"].as_array().unwrap().len(), 1);
         assert_eq!(project["task_bindings"][0]["task_id"], "task-a");
+        assert_eq!(
+            project["task_bindings"][0]["authorization_source"],
+            "redacted"
+        );
+        assert_eq!(project["task_bindings"][0]["authorization_recorded"], true);
+        assert!(!view.to_string().contains("approved-A"));
         assert!(project["claimable_count"].is_null());
     }
 

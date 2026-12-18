@@ -5718,7 +5718,7 @@ mod tests {
                     "acceptance": [],
                     "recent_results": [],
                     "task_bindings": [
-                        {"task_id": "t1", "authorization_source": "approved", "allowed_work_types": ["exploration"], "max_concurrent": 1},
+                        {"task_id": "t1", "authorization_source": "internal-approval-secret-42", "allowed_work_types": ["exploration"], "max_concurrent": 1},
                         {"task_id": "t2", "authorization_source": "approved", "allowed_work_types": ["proof"], "max_concurrent": 1}
                     ]
                 }]
@@ -5740,5 +5740,10 @@ mod tests {
                 .len(),
             2
         );
+        assert_eq!(
+            payload["projects"][0]["task_bindings"][0]["authorization_source"],
+            "redacted"
+        );
+        assert!(!payload.to_string().contains("internal-approval-secret-42"));
     }
 }

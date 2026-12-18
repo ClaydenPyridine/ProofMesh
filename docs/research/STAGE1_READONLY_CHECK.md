@@ -50,8 +50,9 @@ cargo run --locked -p pm-service --example research_readonly_check -- \
   - `unavailable` / `error`：服务或传输失败；与零命中分开。
 - `toolkit_catalog.global.status` / `task.status` / `task_importable.status`：
   `unavailable`（未配置或上游不可用）、`available_zero_hits`、`available_hits`、
-  `available_unknown`、`error`。配置了兼容上游时，带 `task_id` 的查询会转发给上游；
-  全局查询仍由本地快照提供，二者必须分开看。
+  `available_unknown`、`error`。本地目录已配置且存在兼容上游时，带 `task_id` 的查询
+  会转发给上游；本地目录未配置时任务查询也返回本地 unavailable。全局查询仍由本地
+  快照提供，二者必须分开看。
 - `barriers.status`：`no_barrier_matches_in_scope` 只表示本次作用域未命中，不是数学
   上不存在障碍；`barrier_matches` 必须结合 `filtered_out_by_scope` 与作用域参数解释。
 - `coverage.missing_math_tool_conclusion_allowed`：只有成功案例真实索引、目录（全局与

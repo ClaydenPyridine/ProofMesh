@@ -34,7 +34,7 @@ scripts/refresh_toolkit_snapshot.sh --rollback /srv/proofmesh/toolkit-catalog.js
 
 回滚同样先对 `OUT.prev` 做健康检查，再原子替换 `OUT`；损坏的备份不会覆盖当前可用快照。九套库与前提元数据的完整检索证据仍可按上面的 `full_snapshot_evidence_harness` 生成。
 
-可将生成步骤交给部署侧定时任务，例如每三小时先 fetch 经批准的上游分支，解析完整提交 SHA，再从该提交生成文件。对比上次成功部署的 SHA，未变化时跳过。只有校验和原子替换成功后，才滚动重启设置了 `PROOFMESH_TOOLKIT_CATALOG=/srv/proofmesh/toolkit-catalog.json` 的 Host；未设置该变量时，`search_toolkit_catalog` 会返回 `available=false` 与「No toolkit catalog is configured on this Host.」提示。配置了 `PROOFMESH_FALLBACK_UPSTREAM` 时，带 `task_id` 的目录查询会先转发给兼容 Host（任务级验证覆盖由上游负责），全局查询仍由本地 `PROOFMESH_TOOLKIT_CATALOG` 服务。
+可将生成步骤交给部署侧定时任务，例如每三小时先 fetch 经批准的上游分支，解析完整提交 SHA，再从该提交生成文件。对比上次成功部署的 SHA，未变化时跳过。只有校验和原子替换成功后，才滚动重启设置了 `PROOFMESH_TOOLKIT_CATALOG=/srv/proofmesh/toolkit-catalog.json` 的 Host；未设置该变量时，`search_toolkit_catalog` 会返回 `available=false` 与「No toolkit catalog is configured on this Host.」提示。在本地目录已配置且设置了 `PROOFMESH_FALLBACK_UPSTREAM` 时，带 `task_id` 的目录查询会转发给兼容 Host（任务级验证覆盖由上游负责），全局查询仍由本地 `PROOFMESH_TOOLKIT_CATALOG` 服务；本地目录不可用时任务查询返回本地 unavailable，不交给上游。
 
 ## 已合入的 parity 工具库（main@313cf0d）
 

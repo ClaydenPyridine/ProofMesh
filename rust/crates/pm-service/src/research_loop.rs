@@ -274,6 +274,7 @@ impl StateLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(&path)
             .map_err(|error| format!("open loop lock failed: {error}"))?;
         acquire_os_lock(&file)?;
@@ -339,7 +340,7 @@ fn acquire_os_lock(file: &File) -> Result<(), String> {
     // SAFETY: handle is valid and OVERLAPPED points to initialized memory.
     let rc = unsafe {
         LockFileEx(
-            file.as_raw_handle() as *mut std::ffi::c_void,
+            file.as_raw_handle(),
             LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
             0,
             1,

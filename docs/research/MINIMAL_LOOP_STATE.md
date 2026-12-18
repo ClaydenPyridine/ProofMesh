@@ -1,47 +1,72 @@
-# #725 2A/2B 最小循环状态机（客户端状态层）
+# #725 1C/2A/2B 最小循环状态层（schema v2）
 
-`pm_service::research_loop` 提供可持久化、按作用域隔离的客户端状态机，作为 2A/2B
-最小循环的状态层；它**不是**调度器、证明树或租约权威，也不会自行调用模型或创建
-任务。首版默认手动单次；显式选择有限循环时最多 2 单，每个实例只持有一个主要工作。
+`pm_service::research_loop` 是可持久化、按结构化作用域隔离的客户端状态层，供隔离
+协议演练与真实驱动共用。它不是调度器、证明树或租约权威；任何认领/发布/交接仍由
+原 MCP 服务校验。首版默认手动单次；显式有限循环最多 2 单。
 
-## 隔离与游标
+## 作用域与迁移
 
-- `LoopScope { instance_id, service, project_id, scope_key }`：
-  `isolation_key()` 把实例、服务通道（`exploration` / `proof`）、项目和授权范围拼成
-  唯一键；`load_for` 拒绝跨实例、跨项目或跨通道复用状态文件。
-- 三种游标分别保存且只允许单调前进：
-  - `after_work_id`：研究工单分页（`list_exploration` 的工单游标）；
-  - `since_id`：研究事件与裁决增量（`list_exploration` 的事件游标）；
-  - `after_note_id`：任务笔记增量（任务笔记接口的游标）。
-- `seen_event_ids` 提供固定窗口的重复投递消重；持久化游标仍是重启后的权威起点。
-- `save_atomic` 先写临时文件并 `sync_all`，再替换目标；写入确认后调用方才把状态视为
-  已落盘。
+- `LoopScope` 是结构化字段（不使用竖线拼接）：`server_id`、`member_id`、`instance_id`、
+  `channel`（`exploration`/`proof`）、`project_id`、`project_version`、
+  `authorization_scope`、排序去重的 `task_ids`。稳定编码使用 JSON quoting，避免分隔符
+  碰撞；凭据/令牌不进入状态文件。
+- 加载时逐字段比较同一个结构；同实例换 Host、换成员、换通道、项目版本变化、权限范围
+  缩小或任务边界变化都拒绝复用旧状态。
+- schema v1（旧 `scope` 字符串）被明确识别为 legacy 并报错，不静默迁移为新作用域；
+  需要先与 Host 对账再建立新状态。损坏/缺失状态同样不默认为全新任务。
+- `open_for_run(path, scope, reconciled_empty_with_host)` 只在显式记录已完成 Host
+  对账时允许创建新状态；否则返回错误。`StateLock` 为同一状态文件提供单写者锁
+  （并发写失败；崩溃留下的锁超过 300 秒可按文档清理）。
 
-## 预算与退出
+## 原子写与故障恢复
 
-- `LoopBudget` 记录 `max_items`（1—2）、`max_tool_calls`、`max_minutes` 与
-  `measured`。`validate_for_auto_start` 要求三个硬上限都存在且可计量；不能计量时
-  禁止自动启动，只能手动运行或明确选择。
-- 每次工具调用和耗时由驱动记录；预算耗尽后状态转为 `exhausted`，无单或跨项目时不
-  空转，保留交接余量。旧 `token_budget` 字段不参与本地预算计算。
+- `save_atomic` 在同一目录用 `create_new` 唯一临时文件（pid + 纳秒 + 原子计数），
+  写入并 `sync_all`，再原子替换目标：Unix 用 `rename`，Windows 用
+  `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`。替换前不删除旧文件；替换失败清理临时
+  文件并保留最后一份完整状态。
+- 故障注入单测验证“替换失败后旧状态字节不变且无临时残留”；另验证并发写者被锁拒绝、
+  重启加载最后完整状态。真实崩溃/断电窗口由这一原子替换边界覆盖，不把写入中的临时
+  文件当作有效状态。
 
-## 断线与不确定结果
+## 游标、去重与重开
 
-- 写请求发出后如果没收到回执，先记录 `PendingWrite` 并把状态置为
-  `needs_manual_review`；重启后先用原工单/事件对账，只有匹配的回执才清除 pending，
-  否则保持人工复核，禁止盲重放写请求。
-- `LeaseHandle::authorize_write` 在每次写入前复核 `agent_id`、`work_id`、`epoch`、
-  过期时间和暂停/撤权状态；旧代次、过期、暂停、撤权或通道不匹配都会被拒绝。
-- `complete` 只表示报告完成，不释放租约；只有明确的 `handoff` 回执才把状态标为
-  `handed_off`（`complete` 后仍为 `running`）。
+- `after_work_id`、`since_id`、`after_note_id` 分别保存且单调递增；驱动必须先落处理
+  结果/回执再推进游标，异步到达按实际游标读取。不同任务/范围各有独立状态文件。
+- `seen_event_ids` 提供有界重复投递消重；`observe_event(event_id, work_id, reopened)`
+  在事件游标发现旧 `work_id` 重开时把它放入 `reopened_work_ids`，驱动按 `work_id` 重新
+  读取（不会因 `after_work_id` 已越过而漏掉）。`take_reopened_work` 消费一次。
 
-## 未完成/阻塞的真实验收
+## 写回执、待对账与计数
 
-当前 Engine dev 分支的探索/证明认领与交接由兼容上游承载，本仓库没有可独立启动的
-完整探索服务；且本轮没有生产写入授权，也不能用暂停中的 `peak_mid_remote` 测试派发。
-因此本模块只完成状态层的单元测试，不声称已经完成真实两单委派、甲→乙→Planner→恢复者
-的线上/隔离协议演练。完整验收需在获准的兼容 Host/预发环境按以下顺序执行并记录脱敏
-事件：Planner 委派两条不同方向工单 → 甲 `claim_next_exploration` 并 `read_exploration_context`
-→ 甲 `publish_exploration`（observation）→ 乙引用 `source_event` → 甲以 `blocked` +
-独立 `obstacle` 求助 → Planner `resolve_exploration(decision_id)` → 甲 `handoff`
-（不是 `complete`）→ 第三个实例重启先 `list_exploration` 对账再继续。
+- `LoopReceipt` 必须带 `work_id/task_id/agent_id/instance_id/epoch/event_id/result_kind/handed_off`。
+- `PendingWrite` 支持领取响应丢失时 `work_id=None, epoch=None` 的情况，也保存
+  `request_id`、`task_id`、`before_event_id` 和尝试次数。`reconcile` 只有精确匹配
+  实例、执行者、任务、工单、代次、类别且 `event_id` 严格大于写前事件游标才清除 pending；
+  旧同类事件、错误 epoch、另一实例的 handoff、旧代次写入都不会清除，状态保持
+  `needs_manual_review`，禁止盲重发。
+- `record_receipt` 仅在一个全新的 `(work_id, agent_id, epoch)` 首次成功领取时把
+  `work_items_started` 加一；同一租约的重复 claim、complete、handoff、对账和事件重放
+  都不新增工单数。`counters` 分别统计 `work_items_started`、`network_calls`、
+  `elapsed_seconds`。
+- `complete` 只记录报告，状态保持 `running`（租约仍在）；只有显式 `handoff` 回执才转
+  `handed_off`。`confirm_handoff_readback` 记录读回的 `OPEN` 或 `CANDIDATE`；
+  `order_status_claimable` 只允许 `OPEN`，待审候选 `CANDIDATE` 不得被自动重新抢走。
+
+## 预算与租约
+
+- `LoopBudget` 限制 `max_items`（1—2）、`max_tool_calls`、`max_minutes`，并保留
+  `reserve_calls/reserve_seconds` 给本单收尾（报告/交接）。`validate_for_auto_start`
+  要求资源可计量且硬上限大于收尾余量；不可计量/无硬上限不得自动启动。
+  `within_budget` 保护当前单；`can_start_next_item` 在下一单开始前额外检查收尾余量。
+- `LeaseHandle::authorize_write` 在每次写入前复核通道、agent/work/epoch、过期、暂停与
+  撤权；旧代次/跨通道/过期/暂停/撤权全部拒绝。
+
+## 真实驱动与未覆盖分支
+
+- 真实驱动位于 `pm-tools` 的 `check-exploration-handoff`（隔离栈演练/写驱动，与
+  `check-summary-compat` 的 CI 步骤共用执行路径）；它调用 Rust Host `/mcp` 与
+  `/api/research/projects`，状态文件由本模块管理。详见 `REPORT.md` 与
+  `handoff_trace.jsonl`。
+- 固定兼容版本在 handoff 时会根据待审候选转为 `OPEN` 或 `CANDIDATE`。本模块已用单测
+  覆盖 `CANDIDATE` 不可认领分支；隔离演练若无法用 mock verifier 构造合法候选拆解，
+  真实 `CANDIDATE` 分支仍列为缺口（不伪造成已实服通过）。

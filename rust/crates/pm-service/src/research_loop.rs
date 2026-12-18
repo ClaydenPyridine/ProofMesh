@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -247,12 +247,11 @@ fn replace_file(temp: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(temp, destination)
 }
 
-/// Advisory single-writer lock beside the state file. It is intentionally
-/// separate from the state contents, so a crashed writer can be recovered by
-/// removing a stale lock; the state file itself is never removed before a
-/// successful replacement.
+/// Process-level exclusive lock using OS file locks (flock on Unix,
+/// LockFileEx on Windows). OS locks are released automatically when a holder
+/// exits or crashes; no age-based stale-lock deletion is used by the Worker.
 pub struct StateLock {
-    path: PathBuf,
+    _file: File,
 }
 
 impl StateLock {
@@ -271,37 +270,90 @@ impl StateLock {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("create loop lock directory failed: {error}"))?;
         }
-        for _attempt in 0..2 {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "pid={}", std::process::id());
-                    let _ = file.sync_all();
-                    return Ok(Self { path });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&path)
-                        .and_then(|meta| meta.modified())
-                        .ok()
-                        .and_then(|modified| modified.elapsed().ok())
-                        .is_some_and(|age| age.as_secs() >= STALE_LOCK_SECONDS);
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
-                    return Err(format!(
-                        "loop state is locked by another writer (stale lock can be cleared after {STALE_LOCK_SECONDS}s)"
-                    ));
-                }
-                Err(error) => return Err(format!("acquire loop lock failed: {error}")),
-            }
-        }
-        Err("could not acquire loop lock after stale-lock recovery".into())
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&path)
+            .map_err(|error| format!("open loop lock failed: {error}"))?;
+        acquire_os_lock(&file)?;
+        Ok(Self { _file: file })
     }
 }
 
 impl Drop for StateLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+    fn drop(&mut self) {}
+}
+
+#[cfg(unix)]
+fn acquire_os_lock(file: &File) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    // SAFETY: fd is a valid open descriptor for the duration of the call.
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "loop state is locked by another writer ({})",
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn acquire_os_lock(file: &File) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: *mut std::ffi::c_void,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LockFileEx(
+            file: *mut std::ffi::c_void,
+            flags: u32,
+            reserved: u32,
+            bytes_low: u32,
+            bytes_high: u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+    }
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+    let mut overlapped = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        h_event: std::ptr::null_mut(),
+    };
+    // SAFETY: handle is valid and OVERLAPPED points to initialized memory.
+    let rc = unsafe {
+        LockFileEx(
+            file.as_raw_handle() as *mut std::ffi::c_void,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if rc != 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "loop state is locked by another writer ({})",
+            std::io::Error::last_os_error()
+        ))
     }
 }
 
@@ -552,6 +604,14 @@ impl LoopState {
         let Some(pending) = &self.pending else {
             return true;
         };
+        if !self
+            .scope
+            .task_ids
+            .iter()
+            .any(|task| task == &receipt.task_id)
+        {
+            return false;
+        }
         if receipt.agent_id != pending.agent_id
             || receipt.instance_id != self.scope.instance_id
             || receipt.event_id <= pending.before_event_id
@@ -613,10 +673,19 @@ impl LoopState {
         if receipt.task_id.trim().is_empty() || receipt.agent_id.trim().is_empty() {
             return Err("receipt needs task_id and agent_id".into());
         }
+        if !self
+            .scope
+            .task_ids
+            .iter()
+            .any(|task| task == &receipt.task_id)
+        {
+            return Err("receipt task is outside the authorized loop scope".into());
+        }
         let new_event = self.see_event(receipt.event_id);
         if receipt.result_kind == "claimed" {
             let key = Self::lease_key(receipt);
-            if !self.counted_leases.contains(&key) {
+            let already_counted = self.counted_leases.contains(&key);
+            if !already_counted {
                 if !new_event {
                     return Err("claim receipt reuses an already seen event id".into());
                 }
@@ -628,7 +697,9 @@ impl LoopState {
                 self.counters.work_items_started =
                     self.counters.work_items_started.saturating_add(1);
             }
-            if self.status != "needs_manual_review" {
+            // A duplicate claimed replay must never move handed_off back to
+            // running or disturb the current lease status.
+            if !already_counted && self.status != "needs_manual_review" {
                 self.status = "running".into();
             }
         } else if new_event {
@@ -1108,6 +1179,44 @@ mod tests {
         // A new lease epoch is a new unique successful claim.
         state.record_receipt(&receipt(9, 3, 15, "claimed")).unwrap();
         assert_eq!(state.counters.work_items_started, 2);
+    }
+
+    #[test]
+    fn claimed_replay_after_handoff_never_regresses_and_out_of_scope_receipts_reject() {
+        let mut state = LoopState::new(scope()).unwrap();
+        state.record_receipt(&receipt(9, 2, 11, "claimed")).unwrap();
+        state
+            .record_receipt(&receipt(9, 2, 12, "complete"))
+            .unwrap();
+        state.record_receipt(&receipt(9, 2, 13, "handoff")).unwrap();
+        assert_eq!(state.status, "handed_off");
+        let count = state.counters.work_items_started;
+        // Replaying the original claimed receipt, even with a fresh event id
+        // that claims the same lease key, must not re-enter running or recount.
+        state.record_receipt(&receipt(9, 2, 11, "claimed")).unwrap();
+        state.record_receipt(&receipt(9, 2, 14, "claimed")).unwrap();
+        assert_eq!(state.status, "handed_off");
+        assert_eq!(state.counters.work_items_started, count);
+        let mut outside = receipt(9, 2, 15, "complete");
+        outside.task_id = "task-outside".into();
+        assert!(state.record_receipt(&outside).is_err());
+        let mut pending = LoopState::new(scope()).unwrap();
+        pending.mark_pending(PendingWrite {
+            kind: "handoff".into(),
+            work_id: Some(9),
+            task_id: Some("task-a".into()),
+            agent_id: "inst-a".into(),
+            epoch: Some(2),
+            request_id: "r".into(),
+            expected_marker: "handoff".into(),
+            before_event_id: 10,
+            created_at: 0,
+            attempts: 1,
+        });
+        let mut wrong_task = receipt(9, 2, 11, "handoff");
+        wrong_task.task_id = "task-outside".into();
+        assert!(!pending.reconcile(&wrong_task));
+        assert!(pending.pending.is_some());
     }
 
     #[test]

@@ -71,6 +71,7 @@ pub fn endpoint_directory() -> &'static Value {
     ENDPOINTS.get_or_init(|| {
         json!({
             "runtime": "/api/runtime",
+            "web_bootstrap": "/api/web/bootstrap",
             "health": "/api/health",
             "live": "/api/cluster/live",
             "leaderboard": "/api/leaderboard",

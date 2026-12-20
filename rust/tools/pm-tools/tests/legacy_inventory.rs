@@ -105,7 +105,7 @@ fn rejects_missing_cases_stale_targets_and_unmapped_removals() {
             "missing function",
         ),
         (
-            CASES.replacen("\tretained\tpartial\t", "\tremoved\tpartial\t", 1),
+            CASES.replacen("\tarchived\tlegacy\t", "\tremoved\tlegacy\t", 1),
             "invalid classification",
         ),
         (

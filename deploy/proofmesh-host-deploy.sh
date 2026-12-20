@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Forced-command receiver for ProofMesh Rust pm-host + worker.pyz staging deploys.
+# Forced-command receiver for ProofMesh Rust pm-host + pm-worker staging deploys.
 # Installed at /usr/local/libexec/proofmesh-host-deploy (root:root, 0755) and invoked
 # via a locked-down sudoers wrapper from ~proofmesh-deploy/.ssh/authorized_keys.
 #
 # Expected stdin: tar.gz archive containing:
 #   bin/pm-host                 (x86_64 static ELF binary)
 #   bin/pm-host.sha256          ("<hex>  bin/pm-host" or "<hex>  pm-host")
-#   worker/worker.pyz
-#   worker/worker.pyz.sha256
+#   worker/pm-worker            (x86_64 static ELF binary)
+#   worker/pm-worker.sha256
 #   worker/worker-bundle.json
 set -euo pipefail
 
@@ -15,7 +15,6 @@ BASE_DIR="/opt/proofmesh"
 BIN_DIR="${BASE_DIR}/bin"
 WORKER_RELEASES_DIR="${BASE_DIR}/worker/releases"
 LOCK_FILE="${BASE_DIR}/.deploy-host.lock"
-VENV_PYTHON="${BASE_DIR}/venv/bin/python"
 SERVER_ENV="/etc/proofmesh/server.env"
 HOST_ENV="/etc/proofmesh/pm-host.env"
 SERVICE_NAME="pm-host.service"
@@ -45,38 +44,48 @@ trap cleanup EXIT
 tar -xzf - -C "$stage" --no-same-owner --no-same-permissions
 
 # 1. Verify release archive contents and SHA-256 digests.
-for req in "bin/pm-host" "bin/pm-host.sha256" "worker/worker.pyz" "worker/worker.pyz.sha256" "worker/worker-bundle.json"; do
+if [ -e "${stage}/worker/worker.pyz" ] || [ -L "${stage}/worker/worker.pyz" ]; then
+  echo "Rejected archive: retired legacy worker/worker.pyz not allowed" >&2
+  exit 1
+fi
+
+for req in "bin/pm-host" "bin/pm-host.sha256" "worker/pm-worker" "worker/pm-worker.sha256" "worker/worker-bundle.json"; do
   if [ ! -f "${stage}/${req}" ]; then
     echo "Rejected archive: missing ${req}" >&2
     exit 1
   fi
+  if [ -L "${stage}/${req}" ]; then
+    echo "Rejected archive: symlink not allowed at ${req}" >&2
+    exit 1
+  fi
 done
 
-expected_bin_sha="$(awk '{print $1}' "${stage}/bin/pm-host.sha256")"
+expected_bin_sha="$(awk 'NR==1 {print tolower($1)}' "${stage}/bin/pm-host.sha256")"
 actual_bin_sha="$(sha256sum "${stage}/bin/pm-host" | awk '{print $1}')"
-if [ -z "$expected_bin_sha" ] || [ "$expected_bin_sha" != "$actual_bin_sha" ]; then
+if [[ ! "$expected_bin_sha" =~ ^[0-9a-f]{64}$ ]] || [ "$expected_bin_sha" != "$actual_bin_sha" ]; then
   echo "Rejected archive: pm-host sha256 mismatch" >&2
   exit 1
 fi
 
-expected_worker_sha="$(awk '{print $1}' "${stage}/worker/worker.pyz.sha256")"
-actual_worker_sha="$(sha256sum "${stage}/worker/worker.pyz" | awk '{print $1}')"
-if [ -z "$expected_worker_sha" ] || [ "$expected_worker_sha" != "$actual_worker_sha" ]; then
-  echo "Rejected archive: worker.pyz sha256 mismatch" >&2
+expected_worker_sha="$(awk 'NR==1 {print tolower($1)}' "${stage}/worker/pm-worker.sha256")"
+actual_worker_sha="$(sha256sum "${stage}/worker/pm-worker" | awk '{print $1}')"
+if [[ ! "$expected_worker_sha" =~ ^[0-9a-f]{64}$ ]] || [ "$expected_worker_sha" != "$actual_worker_sha" ]; then
+  echo "Rejected archive: pm-worker sha256 mismatch" >&2
   exit 1
 fi
 
 chmod 0755 "${stage}/bin/pm-host"
 chmod -R a+rX "${stage}/worker"
+chmod 0755 "${stage}/worker/pm-worker"
 if [ -d "${stage}/proofmesh" ]; then
   chmod -R a+rX "${stage}/proofmesh"
 fi
 chmod 0755 "$stage"
 
-echo "==> Pre-switch check: worker.pyz self-check..."
-# Even --version executes the staged zipapp. Drop privileges and close the deploy lock.
-worker_ver="$(runuser -u "$SERVICE_USER" -- "$VENV_PYTHON" -I "${stage}/worker/worker.pyz" --version 9>&-)"
-echo "    worker.pyz version=${worker_ver}"
+echo "==> Pre-switch check: pm-worker self-check..."
+# Even --version executes the staged binary. Drop privileges and close the deploy lock.
+worker_ver="$(runuser -u "$SERVICE_USER" -- "${stage}/worker/pm-worker" --version 9>&-)"
+echo "    pm-worker version=${worker_ver}"
 
 # 2. Run idempotent PostgreSQL 16 schema/migrations with the staged pm-host binary
 # before switching the live symlink. This replaces the former Python `db-init`.
@@ -103,8 +112,8 @@ install -o root -g "$SERVICE_GROUP" -m 0755 "${stage}/bin/pm-host" "$target_bin"
 
 worker_target="${WORKER_RELEASES_DIR}/${short_sha}-${ts}"
 mkdir -p "$worker_target"
-install -o root -g "$SERVICE_GROUP" -m 0644 "${stage}/worker/worker.pyz" "${worker_target}/worker.pyz"
-install -o root -g "$SERVICE_GROUP" -m 0644 "${stage}/worker/worker.pyz.sha256" "${worker_target}/worker.pyz.sha256"
+install -o root -g "$SERVICE_GROUP" -m 0755 "${stage}/worker/pm-worker" "${worker_target}/pm-worker"
+install -o root -g "$SERVICE_GROUP" -m 0644 "${stage}/worker/pm-worker.sha256" "${worker_target}/pm-worker.sha256"
 install -o root -g "$SERVICE_GROUP" -m 0644 "${stage}/worker/worker-bundle.json" "${worker_target}/worker-bundle.json"
 chown -R root:"$SERVICE_GROUP" "$worker_target"
 chmod 0755 "$worker_target"

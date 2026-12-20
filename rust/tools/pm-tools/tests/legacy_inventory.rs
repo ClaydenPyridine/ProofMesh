@@ -101,7 +101,7 @@ fn rejects_missing_cases_stale_targets_and_unmapped_removals() {
             "invalid path",
         ),
         (
-            CASES.replacen("#host_and_ancestor_headroom", "#removed_fixture", 1),
+            CASES.replacen("#templates_are_sqlite_free", "#removed_fixture", 1),
             "missing function",
         ),
         (

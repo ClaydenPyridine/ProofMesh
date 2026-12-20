@@ -96,7 +96,6 @@ fn detects_drift_and_invalid_metadata() {
 
 const CRATES: &[&str] = &[
     "rust/crates/pm-host/",
-    "rust/crates/pm-worker/",
     "rust/tools/pm-tools/",
     "rust/tools/pm-sqlite-import/",
 ];
@@ -189,10 +188,7 @@ fn catches_runtime_regressions() {
             "rust/crates/pm-host/src/main.rs",
             r#"Command::new("/usr/bin/python3")"#,
         ),
-        (
-            "rust/crates/pm-worker/build.rs",
-            r#"Command::new("python")"#,
-        ),
+        ("rust/crates/pm-host/build.rs", r#"Command::new("python")"#),
         (
             "rust/tools/pm-tools/src/build_worker/imports.rs",
             r#"cmd.arg("python3");"#,

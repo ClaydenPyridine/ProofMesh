@@ -879,7 +879,7 @@ async fn explicit_transactions_maintain_worker_active_jobs_without_triggers() {
     const CERT_SHA: &str = "43d0029f00bf0d36819964068a558699caceb04287d1e3ca21823114159c5ff7";
 
     // Seed two workers (w-a, w-b), admission grants, and two tasks.
-    for (wid, active) in [("w-a", 4_i32), ("w-b", 4_i32)] {
+    for (wid, active) in [("w-a", 4_i32), ("w-b", 5_i32)] {
         sqlx::query(
             "INSERT INTO verifier_workers(worker_id, trusted, member_id, backend, max_concurrency, active_jobs, last_heartbeat_at)
              VALUES ($1, 1, 'ada', 'lean', 8, $2, $3)",
@@ -928,11 +928,10 @@ async fn explicit_transactions_maintain_worker_active_jobs_without_triggers() {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO verification_attempts(job_id, epoch, worker_id, started_at)
-             VALUES ($1, 1, 'w-a', $2)",
+            "INSERT INTO verification_attempts(job_id, epoch, worker_id, member_id, wait_seconds, retry)
+             VALUES ($1, 1, 'w-a', 'ada', 0, 0)",
         )
         .bind(jid)
-        .bind(now)
         .execute(pool.pool())
         .await
         .unwrap();
@@ -1024,7 +1023,8 @@ async fn explicit_transactions_maintain_worker_active_jobs_without_triggers() {
     // 3. Multi-queue reclaim for w-b:
     //    - 1 expired retryable verification job (-1)
     //    - 1 expired exhausted verification job (-1)
-    //    - 1 expired QUEUED verification job (must NOT decrement any worker!)
+    //    - 1 expired QUEUED job retaining an old worker_id (owns no slot)
+    //    - 1 live claim so GREATEST(0, ...) cannot hide an extra decrement
     //    - 1 expired certificate job (-1)
     //    - 1 expired retryable build job (-1)
     //    Plus 1 extra failed build job on w-a (set active_jobs=1 first -> 0).
@@ -1038,17 +1038,19 @@ async fn explicit_transactions_maintain_worker_active_jobs_without_triggers() {
              worker_admission, lease_epoch, lease_expires_at, started_at, attempts, max_attempts
          ) VALUES
              ('vj-rec-retry', 'L1', 'lean', 'CLAIMED', 't', $1, 'w-b', 'ada', 'adm-b', 1, $2, $1, 1, 3),
-             ('vj-rec-exhaust', 'L1', 'lean', 'CLAIMED', 't', $1, 'w-b', 'ada', 'adm-b', 1, $2, $1, 3, 3)",
+             ('vj-rec-exhaust', 'L1', 'lean', 'CLAIMED', 't', $1, 'w-b', 'ada', 'adm-b', 1, $2, $1, 3, 3),
+             ('vj-live', 'L1', 'lean', 'CLAIMED', 't', $1, 'w-b', 'ada', 'adm-b', 1, $3, $1, 1, 3)",
     )
     .bind(now)
     .bind(now + 5.0)
+    .bind(now + 600.0)
     .execute(pool.pool())
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO verification_jobs(
-             job_id, kind, backend, status, source, created_at, expires_at, attempts, max_attempts
-         ) VALUES ('vj-queued-exp', 'L1', 'lean', 'QUEUED', 't', $1, $2, 0, 3)",
+             job_id, kind, backend, status, source, created_at, expires_at, attempts, max_attempts, worker_id
+         ) VALUES ('vj-queued-exp', 'L1', 'lean', 'QUEUED', 't', $1, $2, 0, 3, 'w-b')",
     )
     .bind(now)
     .bind(now + 5.0)
@@ -1088,7 +1090,7 @@ async fn explicit_transactions_maintain_worker_active_jobs_without_triggers() {
     assert_eq!(reclaimed.retried_build_jobs, 1);
     assert_eq!(reclaimed.failed_build_jobs, 1);
     assert_eq!(worker_active_jobs(&pool, "w-a").await, 0);
-    assert_eq!(worker_active_jobs(&pool, "w-b").await, 0);
+    assert_eq!(worker_active_jobs(&pool, "w-b").await, 1);
 
     // 4. Rolled-back transaction leaves verifier_workers.active_jobs intact.
     sqlx::query("UPDATE verifier_workers SET active_jobs = 2 WHERE worker_id = 'w-a'")

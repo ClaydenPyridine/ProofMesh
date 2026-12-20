@@ -91,4 +91,4 @@
 
 1. **应用层回退**：迁移 `0019`–`0021` 仅移除触发器与触发器函数，不改表结构也不删任何行。
    - 族 1 与族 2 的新版 SQL 在有/无触发器下均安全幂等；
-   - **族 3 严格禁止双写**：回退旧版 `pm-host` 二进制时，须在停写窗口内先停新版 `pm-host`、再重装 4 个 `release_*_slot` 触发器、再启动旧版 `pm-host`；升级新版时则须先执行 `pm-host --migrate`（应用 `0021`）再启动新版 `pm-host`，防止旧触发器与新版显式扣减同时生效导致双重扣减。
+   - **族 3 严格禁止双写**：回退旧版 `pm-host` 二进制时，须在停写窗口内先停新版 `pm-host`、再从迁移前版本（`2ba383d`）的 `proofmesh/schema/sql/base/triggers.sql` 恢复 `pm_trg_release_worker_slot()` 以及 `release_certificate_slot`、`remove_certificate_slot`、`release_verifier_slot`、`release_build_slot` 四个触发器、再启动旧版 `pm-host`；首次升级应先停旧写入方，再执行 `pm-host --migrate`（应用 `0021`）再启动新版 `pm-host`，防止旧触发器与新版显式扣减同时生效导致双重扣减。若曾手工恢复触发器且迁移账本已记录 0021，再升级时必须在停写窗口内显式重放 0021 的幂等 SQL，核实上述四个触发器均已移除再恢复写入。

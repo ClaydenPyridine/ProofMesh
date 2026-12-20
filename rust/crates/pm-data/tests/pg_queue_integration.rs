@@ -627,7 +627,7 @@ async fn exercise_pg_phase2(dsn: &str, schema: &str) {
     // Fallback timeout returns Ok(None) when quiet.
     assert!(notifier.wait_for_event().await.unwrap().is_none());
 
-    // Complete all 160 jobs concurrently; PG trigger `release_verifier_slot` must bring active_jobs to 0.
+    // Complete all 160 jobs concurrently; explicit slot release (migration 0021) must bring active_jobs to 0.
     let mut complete_set = JoinSet::new();
     for (worker_id, job) in all_claimed {
         let repo = repo.clone();
@@ -683,7 +683,7 @@ async fn exercise_pg_phase2(dsn: &str, schema: &str) {
             .unwrap();
     assert_eq!(
         total_active_after, 0,
-        "PG trigger release_verifier_slot must return active_jobs to exact 0"
+        "explicit slot release (migration 0021) must return active_jobs to exact 0"
     );
 
     // 4. Certificate & module build queues + trigger active_jobs accuracy.

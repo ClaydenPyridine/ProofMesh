@@ -127,7 +127,27 @@ async fn retire(db: &mut PgConnection, id: &str, prior: &str, at: f64) -> Result
     .bind(id)
     .execute(&mut *db)
     .await?;
-    sqlx::query("UPDATE certificate_jobs SET status='FAILED',diagnostic='Proved on Goldbach' WHERE task_id=$1 AND status IN ('QUEUED','CLAIMED')").bind(id).execute(db).await?;
+    let retired_cert_workers: Vec<Option<String>> = sqlx::query_scalar(
+        "WITH target AS (
+             SELECT task_id, status, worker_id
+             FROM certificate_jobs
+             WHERE task_id=$1 AND status IN ('QUEUED','CLAIMED')
+             FOR UPDATE
+         )
+         UPDATE certificate_jobs c
+         SET status='FAILED', diagnostic='Proved on Goldbach'
+         FROM target
+         WHERE c.task_id = target.task_id
+         RETURNING CASE WHEN target.status = 'CLAIMED' THEN target.worker_id END",
+    )
+    .bind(id)
+    .fetch_all(&mut *db)
+    .await?;
+    crate::worker_slots::release_worker_slots_from_iter(
+        db,
+        retired_cert_workers.iter().filter_map(Option::as_deref),
+    )
+    .await?;
     Ok(())
 }
 

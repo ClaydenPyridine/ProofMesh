@@ -97,7 +97,6 @@ fn detects_drift_and_invalid_metadata() {
 const CRATES: &[&str] = &[
     "rust/crates/pm-host/",
     "rust/tools/pm-tools/",
-    "rust/tools/pm-sqlite-import/",
 ];
 
 fn runtime_file(path: &str) -> bool {
@@ -194,7 +193,7 @@ fn catches_runtime_regressions() {
             r#"cmd.arg("python3");"#,
         ),
         (
-            "rust/tools/pm-sqlite-import/Cargo.toml",
+            "rust/tools/pm-tools/Cargo.toml",
             r#"bridge = { package = "pyo3" }"#,
         ),
         (

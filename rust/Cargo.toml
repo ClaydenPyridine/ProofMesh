@@ -9,7 +9,6 @@ members = [
     "crates/pm-host",
     "crates/pm-bench",
     "tools/pm-schema-bundle",
-    "tools/pm-sqlite-import",
 ]
 
 [workspace.package]

@@ -11,7 +11,6 @@ const GROUPS: &[(&str, usize)] = &[
     ),
     ("pm-host checkpoint_sink::tests::", 4),
     ("archive_inspect", 12),
-    ("import", 9),
     (
         "mcp_service input_validation_parity_tokens_paired_submission_fragments_and_modules",
         1,

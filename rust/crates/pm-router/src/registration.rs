@@ -141,57 +141,6 @@ pub fn build_router(state: AppState) -> Router {
             read_route!(routes::metrics::handler),
         );
     }
-    if routes.contains(&RouteGroup::Verifiers) {
-        app = app
-            .route(
-                "/api/verifiers/heartbeat",
-                post_route!(routes::verifiers::heartbeat),
-            )
-            .route(
-                "/api/verifiers/jobs/claim",
-                post_route!(routes::verifiers::claim_job),
-            )
-            .route(
-                "/api/verifiers/jobs/{job_id}/heartbeat",
-                post_route_with_path!(routes::verifiers::heartbeat_job),
-            )
-            .route(
-                "/api/verifiers/jobs/{job_id}/complete",
-                post_route_with_path!(routes::verifiers::complete_job),
-            )
-            .route(
-                "/api/verifiers/builds/claim",
-                post_route!(routes::verifiers::claim_build),
-            )
-            .route(
-                "/api/verifiers/builds/{build_key}/heartbeat",
-                post_route_with_path!(routes::verifiers::heartbeat_build),
-            )
-            .route(
-                "/api/verifiers/builds/{build_key}/complete",
-                post_route_with_path!(routes::verifiers::complete_build),
-            )
-            .route(
-                "/api/verifiers/certificates/claim",
-                post_route!(routes::verifiers::claim_certificate),
-            )
-            .route(
-                "/api/verifiers/certificates/{task_id}/heartbeat",
-                post_route_with_path!(routes::verifiers::heartbeat_certificate),
-            )
-            .route(
-                "/api/verifiers/certificates/{task_id}/complete",
-                post_route_with_path!(routes::verifiers::complete_certificate),
-            )
-            .route(
-                "/api/admin/verifiers/cooldown",
-                post_route!(routes::verifiers::set_cooldown),
-            )
-            .route(
-                "/api/admin/verifiers/health-events",
-                read_route!(routes::verifiers::list_health_events),
-            );
-    }
     if routes.contains(&RouteGroup::Mcp) {
         app = app
             .route("/mcp", any(routes::mcp::mcp_handler))

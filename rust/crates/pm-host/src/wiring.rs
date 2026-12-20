@@ -14,28 +14,22 @@ use pm_data::{
     queue_channel_for_schema, AccountAdminRepository, AuthRepository, ClusterRepository,
     LeaseReclaimer, McpProverRepository, MetricsRepository, NodeWriteRepository, PgPoolConfig,
     PgPoolHandle, PgRepositories, PgSystemRepository, PlannerWriteRepository,
-    RuntimeSettingsRepository, SchemaMigrationRepository, VerifierQueueRepository,
-    VerifierWorkerRepository,
+    RuntimeSettingsRepository, SchemaMigrationRepository,
 };
 use pm_domain::{
-    AdminMemberTokenRecord, AdminSetting, ClaimBuildInput, ClaimCertificateInput, ClaimJobInput,
-    ClaimedCertificateJob, ClaimedModuleBuildJob, ClaimedVerificationJob, ClassifiedOutcome,
-    CompleteCertificateJobRequest, CompleteJobInput, CompleteModuleBuildJobRequest,
-    CreateInviteInput, CreateTaskInput, CreatedInvite, DeviceActivateSpec, DevicePollOutcome,
-    DeviceStartOutcome, DomainError, ForceReleaseNodeResult, GitHubAccountRead, GoldbachCatalogue,
-    HealthPolicyConfig, HeartbeatCertificateInput, InviteRecord, IssuedDevice, MaintenanceState,
+    AdminMemberTokenRecord, AdminSetting, CreateInviteInput, CreateTaskInput, CreatedInvite,
+    DeviceActivateSpec, DevicePollOutcome, DeviceStartOutcome, DomainError, ForceReleaseNodeResult,
+    GitHubAccountRead, GoldbachCatalogue, InviteRecord, IssuedDevice, MaintenanceState,
     MigrationCheckReport, MigrationDefinition, PlannerActor, ProverAttachResult,
     ProverConfigureCommand, ProverInstancesSnapshot, ProverPulseResult, PublishNoticeInput,
     RedeemInviteInput, RedeemedToken, RuntimeInfo, SetNodeGuidanceResult, SetNodeRoutingInput,
-    SetNodeRoutingResult, SetWorkerCooldownInput, SiteNoticeRecord, TaskPolicyMetadata, TaskQuery,
-    UpdateTaskPolicyInput, WorkerCaller, WorkerHealthEventRecord, WorkerHeartbeatInput,
-    WorkerHeartbeatResponse,
+    SetNodeRoutingResult, SiteNoticeRecord, TaskPolicyMetadata, TaskQuery, UpdateTaskPolicyInput,
 };
 use pm_router::{
     build_router, now_seconds, AccountControlService, AppState, DeviceFlowControlService,
     LiveResponse, McpControlService, MetricsService, PlannerControlService, ReadService,
     RouterTelemetry, RuntimeFlags, SettingsControlService, UnwiredAccountControlService,
-    UnwiredDeviceFlowService, VerifierControlService,
+    UnwiredDeviceFlowService,
 };
 use pm_service::account::sha256_hex;
 use pm_service::account::web::{GitHubWebApi, GitHubWebService, WebFlow};
@@ -47,18 +41,17 @@ use pm_service::mcp::{signatures::SignatureIndex, toolkit::ToolkitCatalog};
 use pm_service::mcp::{McpConfig, McpOutcome, McpSession, RepositoryPlannerTools};
 use pm_service::{
     AdminControlService, AdminSettingsService, GitHubDeviceFlowService, GitHubDeviceHttpClient,
-    InviteTokenService, McpService, PlannerWriteService, ProverInstanceService,
-    SchemaMigrationService, ServiceRegistry, VerifierService,
+    InviteTokenService, McpService, MetricsExportService, PlannerWriteService,
+    ProverInstanceService, SchemaMigrationService, ServiceRegistry,
 };
 use serde_json::Value;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 #[cfg(unix)]
 use crate::background::{spawn_goldbach_accepted_status_loop, spawn_goldbach_sync_scan_loop};
 use crate::background::{
-    spawn_goldbach_auto_import_loop, spawn_patrol_loop, spawn_queue_notifier_loop,
-    spawn_reclaimer_loop, spawn_reflux_congestion_loop, spawn_task_breaker_loop, BackgroundTasks,
-    HostTelemetry,
+    spawn_goldbach_auto_import_loop, spawn_patrol_loop, spawn_reclaimer_loop,
+    spawn_reflux_congestion_loop, spawn_task_breaker_loop, BackgroundTasks, HostTelemetry,
 };
 use crate::config::{runtime_info, token_config, HealthExtras, HostConfig};
 #[cfg(unix)]
@@ -825,7 +818,6 @@ struct WiredServices {
     account: Arc<dyn AccountControlService>,
     device_flow: Arc<dyn DeviceFlowControlService>,
     metrics: Option<Arc<dyn MetricsService>>,
-    verifier: Option<Arc<dyn VerifierControlService>>,
     mcp: Option<Arc<dyn McpControlService>>,
     planner: Option<Arc<dyn PlannerControlService>>,
     settings: Option<Arc<dyn SettingsControlService>>,
@@ -836,7 +828,7 @@ pub(crate) fn load_mcp_config(config: &HostConfig) -> Result<McpConfig, String> 
     let mut mcp = McpConfig {
         default_lease_ttl_seconds: config.mcp_lease_ttl.as_secs_f64(),
         max_active_leases_per_member: Some(config.max_active_leases_per_member.unwrap_or(4)),
-        native_decomposition: config.runs_native_verification(),
+        native_decomposition: false,
         ..McpConfig::default()
     };
     if let Some(path) = &config.signature_index {

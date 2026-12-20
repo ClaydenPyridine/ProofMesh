@@ -265,31 +265,6 @@ impl PgMcpFixture {
         }
     }
 
-    pub async fn seed_public_job(
-        &self,
-        job_id: &str,
-        node_id: &str,
-        authenticated_member: Option<&str>,
-        status: &str,
-    ) {
-        let member = authenticated_member.unwrap_or("system");
-        sqlx::query(
-            "INSERT INTO public_verification_jobs(
-                 job_id, operation, member_id, authenticated_member, agent_id, node_id,
-                 node_version, lease_epoch, submission_id, request_digest,
-                 explicit_submission, status
-             ) VALUES ($1, 'verify_draft', $2, $3, $2, $4, 1, 1, $1, '', 1, $5)",
-        )
-        .bind(job_id)
-        .bind(member)
-        .bind(authenticated_member)
-        .bind(node_id)
-        .bind(status)
-        .execute(self.pool.pool())
-        .await
-        .unwrap();
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn seed_note(
         &self,

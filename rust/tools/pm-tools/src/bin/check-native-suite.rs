@@ -28,7 +28,7 @@ const GROUPS: &[(&str, usize)] = &[
     ("pg_goldbach_import", 3),
     ("pg_goldbach_intent", 1),
     ("pg_goldbach_receipt", 1),
-    ("pg_goldbach_sync", 9),
+    ("pg_goldbach_sync", 7),
     ("gateway_scan", 1),
     ("gateway_status_evidence", 1),
     ("reconcile_upload_cli", 2),
@@ -42,8 +42,6 @@ const GROUPS: &[(&str, usize)] = &[
         "pm-host prover_disconnect_returns_committed_stop_while_notices_are_locked",
         1,
     ),
-    ("pg_selfcheck", 5),
-    ("pg_verifier_workers_integration", 1),
 ];
 
 fn passed(_group: &str, floor: usize, output: &str) -> Result<(usize, usize), String> {

@@ -19,7 +19,6 @@ pub mod runtime;
 pub mod sync;
 pub mod task_breaker;
 pub mod tasks;
-pub mod verifiers;
 
 use std::sync::OnceLock;
 
@@ -90,7 +89,6 @@ pub fn endpoint_directory() -> &'static Value {
             "toolkit_search": "/api/toolkit/search",
             "invites_redeem": "/api/invites/redeem",
             "me_agents": "/api/me/agents",
-            "verifiers": "/api/verifiers",
             "verification_jobs": "/api/verification-jobs",
             "admin_overview": "/api/admin/overview",
             "admin_settings": "/api/admin/settings",

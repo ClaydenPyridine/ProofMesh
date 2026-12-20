@@ -310,27 +310,12 @@ async fn invite_redeem_trust_and_revoke_match_invites_py() {
         .unwrap_err();
     assert!(matches!(exhausted, DomainError::Forbidden(_)));
 
-    // Seed a worker owned by Euler_1 so promote syncs verifier_workers.trusted
-    sqlx::query(
-        "INSERT INTO verifier_workers (worker_id, trusted, member_id, backend, last_heartbeat_at) \
-         VALUES ('w-euler-1', 0, 'Euler_1', 'lean', 1000.0)",
-    )
-    .execute(pool.pool())
-    .await
-    .unwrap();
-
-    // Promote to trusted_verifier and verify worker trust sync
+    // Promote to trusted_verifier (built-in verifier_workers retired in migration 0023)
     let promoted = svc
         .set_member_token_trusted(&redeemed.token_id, true, 1030.0)
         .await
         .unwrap();
     assert_eq!(promoted.roles, vec!["planner", "trusted_verifier"]);
-    let trusted: i32 =
-        sqlx::query_scalar("SELECT trusted FROM verifier_workers WHERE worker_id = 'w-euler-1'")
-            .fetch_one(pool.pool())
-            .await
-            .unwrap();
-    assert_eq!(trusted, 1);
 
     // Revoke token -> subsequent trust change rejected
     let revoked = svc

@@ -97,7 +97,7 @@ Rust `pm-host` 原生处理下列网页和账号路由，无需 Python fallback 
 `roles` 需传 `github_id` 和 `roles`，`remove` 需传 `github_id`。两者均禁用该成员的旧凭据并撤销设备和实例会话，移除时同时删除 GitHub 会话。
 
 ### 2.5 实例 / Worker HTTP
-- Worker/Verifier：`POST /api/verifiers/*`；`GET /api/verifiers/admission`；`POST /api/verifiers/heartbeat`、
+- Worker/Verifier（已停服迁至独立 `ProofMesh-Verifier` 仓库，见迁移 0023）：原 `POST /api/verifiers/*`、`GET /api/verifiers/admission`、`POST /api/verifiers/heartbeat` 已不再挂载（返回 `404 {"error":"route_not_taken_over"}`）。
   `jobs/claim`、`builds/claim`、`certificates/claim`。
 - 验证作业：`POST /api/verification-jobs`；`GET /api/verification-jobs/<job_id>`。
 - 模块：`GET /api/modules/<id>`。
@@ -347,3 +347,7 @@ cargo run --locked --manifest-path rust/Cargo.toml -p pm-tools --bin check-host-
 ## MCP 鉴权与历史 OAuth 2.1 移除
 
 原自建 MCP OAuth 2.1 授权服务器（`/.well-known/oauth-*`、`/oauth/*`、`/api/me/oauth-tokens*`）及对应数据库表（`oauth_tokens`、`oauth_authorization_codes`、`oauth_clients`）已在维护窗口切换中移除，由追加迁移 0022 `drop-oauth-tables` 清理（历史迁移 0011 `mcp-oauth` 保持只追加不篡改）。`POST /mcp` 的未授权响应返回 `401` 与 `WWW-Authenticate: Bearer`，继续使用 `PROOFMESH_TOKEN`、成员令牌、GitHub 设备流与网页会话等原有鉴权入口。
+
+## 内置 Verifier 队列与 Worker 控制面移除（迁移 0023）
+
+主仓内置 Verifier 队列与 Worker 控制面（`/api/verifiers/*`、`/api/admin/verifiers/*`、`pm-worker`、`pm-executor`）已迁至独立 `ProofMesh-Verifier` 仓库（#985 / #1018）。追加迁移 `0023-drop-verifier-tables.sql` 删除 21 张内置表（`verification_attempt_receipts`、`verification_attempts`、`verification_jobs`、`public_verification_jobs`、`certificate_jobs`、`module_build_jobs`、`verifier_modules`、`proofmesh_metrics`、`verifier_member_circuits`、`verifier_consistency`、`verification_result_cache`、`verifier_admission_challenges`、`verifier_admissions`、`verifier_inventory_parts`、`verifier_health_events`、`verifier_member_cooldowns`、`verifier_legacy_handoffs`、`verifier_workers`、`verifier_worker_instances`、`verifier_worker_owners`、`verifier_host`）以及触发器函数 `capture_verification_event()`、`capture_terminal_job()`，历史迁移 `0001..0022` 保持只追加不篡改。`POST /api/verification-jobs` 与 MCP `verify_draft`/`submit_proof` 返回不可用错误（HTTP `503` / MCP `isError=true`），`GET /api/verification-jobs/{id}` 返回 `404`。

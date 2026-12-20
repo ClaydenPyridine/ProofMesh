@@ -140,8 +140,7 @@ impl ClusterRepository for PgRepositories {
         online_window_seconds: f64,
     ) -> Result<ClusterLiveRaw, DataError> {
         let mut tx = self.pool.begin_read_only().await?;
-        let mut raw = presence(&mut tx, now, online_window_seconds, &self.live_cache).await?;
-        raw.capacity.host = super::capacity::host(&mut tx).await?;
+        let raw = presence(&mut tx, now, online_window_seconds, &self.live_cache).await?;
         tx.commit().await?;
         Ok(raw)
     }
@@ -154,11 +153,11 @@ impl ClusterRepository for PgRepositories {
     ) -> Result<ClusterLiveRaw, DataError> {
         let mut tx = self.pool.begin_read_only().await?;
         let mut value = snapshot(&mut tx, now, online_window_seconds, &self.live_cache).await?;
-        value.telemetry = super::telemetry::load(&mut tx).await?;
+        value.telemetry = QueueTelemetry::default();
         if private {
             value.recent_notes = super::telemetry::notes(&mut tx).await?;
         }
-        value.capacity = super::capacity::fetch(&mut tx, now, private).await?;
+        value.capacity = LiveCapacityRaw::default();
         value.contributions = super::contribution::load(&mut tx, &self.live_cache).await?;
         if task_details {
             (value.task_nodes, value.task_failures) =
@@ -303,10 +302,10 @@ async fn presence(
     db: &mut PgConnection,
     now: f64,
     window: f64,
-    cache: &live_cache::LiveCache,
+    _cache: &live_cache::LiveCache,
 ) -> Result<ClusterLiveRaw, DataError> {
     let mut raw = member_presence(db, now, window).await?;
-    raw.verifiers = cache.workers(db).await?;
+    raw.verifiers = Vec::new();
     Ok(raw)
 }
 
@@ -327,8 +326,7 @@ async fn member_presence(
     })
 }
 
-async fn usage(db: &mut PgConnection, now: f64) -> Result<LiveUsage, DataError> {
-    use sqlx::Row;
+async fn usage(db: &mut PgConnection, _now: f64) -> Result<LiveUsage, DataError> {
     let tokens = sqlx::query(
         "SELECT COALESCE(sum(reported_total_tokens),0)::text AS proof,
         COALESCE(sum(reported_input_tokens),0)::text AS input,
@@ -340,27 +338,14 @@ async fn usage(db: &mut PgConnection, now: f64) -> Result<LiveUsage, DataError> 
     )
     .fetch_one(&mut *db)
     .await?;
-    let mut result = LiveUsage {
+    Ok(LiveUsage {
         proof_tokens: rows::token_count(&tokens, "proof")?,
         exploration_tokens: rows::token_count(&tokens, "exploration")?,
         input_tokens: rows::token_count(&tokens, "input")?,
         output_tokens: rows::token_count(&tokens, "output")?,
         notes_count: tokens.try_get("notes")?,
         ..Default::default()
-    };
-    let queues = sqlx::query("SELECT CASE WHEN status='FAILED' THEN CASE execution_class
-          WHEN 'ENV_FAULT' THEN 'FAILED_ENV' WHEN 'RESOURCE_LIMIT' THEN 'FAILED_RESOURCE'
-          WHEN 'TRANSPORT' THEN 'FAILED_TRANSPORT' ELSE status END ELSE status END AS bucket,
-          count(*) AS count, min(created_at) FILTER (WHERE status='QUEUED' AND created_at <= $1) AS oldest
-          FROM verification_jobs GROUP BY bucket").bind(now).fetch_all(db).await?;
-    for row in queues {
-        let bucket: String = row.try_get("bucket")?;
-        if bucket == "QUEUED" {
-            result.oldest_queued_at = row.try_get("oldest")?;
-        }
-        result.job_counts.insert(bucket, row.try_get("count")?);
-    }
-    Ok(result)
+    })
 }
 
 const NOTICE_FEED_DESC: &str = "

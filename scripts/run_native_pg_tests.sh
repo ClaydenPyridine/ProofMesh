@@ -16,7 +16,7 @@ cargo test --no-run --locked --manifest-path rust/Cargo.toml --message-format=js
     -p pm-domain -p pm-data -p pm-service -p pm-host \
     --test host_sync --test gateway_scan --test gateway_status_evidence --test reconcile_upload_cli \
     --test event_replay_cli --test archive_capacity_cli \
-    --test mcp_service --test live_parity --test pg_selfcheck --test pg_verifier_workers_integration \
+    --test mcp_service --test live_parity \
     --test pg_goldbach_import --test pg_goldbach_intent --test pg_goldbach_receipt --test pg_goldbach_sync \
     --test pg_integration --test pg_account_admin_integration --test pg_planner_settings_integration \
     --test pg_nodes_cas_integration --test pg_queue_integration \

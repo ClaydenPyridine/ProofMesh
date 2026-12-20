@@ -588,9 +588,9 @@ def run_bench_lean4_process(
         )
         (drv / "src/main.rs").write_text(LEAN4_DRIVER_MAIN, encoding="utf-8")
         skeleton_file = drv / "skeleton.lean"
-        skeleton_file.write_text(lean_cfg["skeleton_source"], encoding="utf-8")
+        skeleton_file.write_bytes(lean_cfg["skeleton_source"].encode("utf-8"))
         source_file = drv / "source.json"
-        source_file.write_text(fetched_source["content"], encoding="utf-8")
+        source_file.write_bytes(fetched_source["content"].encode("utf-8"))
         env.update(
             {
                 "LEAN4_SKELETON_PREFIX": lean_cfg["skeleton_prefix"],

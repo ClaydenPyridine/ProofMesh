@@ -5,7 +5,7 @@
 use super::catalog::{FAILURE_CLASSES, NOTE_KINDS};
 use super::signatures::{DEFAULT_RESULTS, MAX_QUERY_BYTES, MAX_RESULTS};
 use super::skeleton::{MAX_PROOF_BYTES, MAX_SKELETON_BYTES};
-use super::toolkit::{PARITY_CLASSES, REPRESENTATION_KINDS, SHIFT_REGIMES};
+use super::toolkit::{MAX_METADATA_FILTER_KEYS, REPRESENTATION_KINDS, SHIFT_REGIMES};
 use super::{McpSession, MAX_COMPILER_OBSERVATION_BYTES, MAX_TOKEN_COUNT};
 use pm_domain::{DISPATCH_PAUSE_CATEGORIES, MODEL_TIERS, NODE_DIFFICULTIES};
 use serde_json::{json, Value};
@@ -247,7 +247,12 @@ fn contract(name: &str, is_planner: bool) -> Contract {
                 "module_name":module_name(), "module_prefix":module_name(),
                 "kind":{"type":"string","enum":["kit","barrier","literature","research"]},
                 "stage":bounded(128), "only_importable":{"type":"boolean","default":false},
-                "family_id":family_id(), "parity_class":{"type":"string","enum":PARITY_CLASSES},
+                "family_id":family_id(),
+                "metadata_filters":{
+                    "type":"object",
+                    "maxProperties":MAX_METADATA_FILTER_KEYS,
+                    "additionalProperties":{"type":"string","minLength":1,"maxLength":128}
+                },
                 "shift_regime":{"type":"string","enum":SHIFT_REGIMES},
                 "representation_kind":{"type":"string","enum":REPRESENTATION_KINDS},
                 "target_shift_regime":{"type":"string","enum":SHIFT_REGIMES},

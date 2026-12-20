@@ -13,7 +13,7 @@ ARG GOLDBACH_MANIFEST_SHA256
 ARG COMMUNITY_TARGETS
 ARG PROJECT_REVISION=$GOLDBACH_COMMIT
 LABEL org.opencontainers.image.revision="${PROJECT_REVISION}" org.proofmesh.verifier.profile="basic"
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git zstd build-essential python3 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git zstd build-essential \
     && rm -rf /var/lib/apt/lists/*
 RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
       amd64) variant=linux; checksum="${LEAN_SHA256}";; \

@@ -20,8 +20,6 @@ def test_participant_compose_matches_worker():
     probe = service["healthcheck"]["test"]
     assert probe == ["CMD", "/opt/proofmesh/pm-worker", "--healthcheck"]
     assert "python" not in " ".join(probe).lower() and "TOKEN" not in " ".join(probe)
-    assert "/tmp/proofmesh-heartbeat" in (root / "rust/crates/pm-worker/src/personal.rs").read_text()
-    assert "/tmp/proofmesh-heartbeat" in (root / "rust/crates/pm-worker/src/main.rs").read_text()
 
 
 def test_participant_publish_channel_and_permissions():

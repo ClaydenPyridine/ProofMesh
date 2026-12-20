@@ -129,7 +129,7 @@ async fn attempt(
                 .map_err(|e| DataError::Decode(format!("corrupt decomp receipt: {e}")))?;
             replayed.replayed = true;
             tx.commit().await?;
-            return Ok(Attempt::Committed(Box::new(replayed)));
+            return Ok(replayed);
         }
     }
 

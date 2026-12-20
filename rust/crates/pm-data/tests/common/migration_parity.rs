@@ -237,7 +237,21 @@ pub async fn upgrade_from_three(pool: &PgPoolHandle, bundle: &SchemaMigrationBun
 
     // Prove the upgrade SQL works without the current base DDL repairing objects first.
     let mut trial = db.begin().await.unwrap();
-    for migration in pending {
+    for migration in pending.iter().filter(|m| m.version < 25) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(&mut *trial)
+            .await
+            .unwrap();
+    }
+    // Re-running pre-cutover migrations before migration 0025 drops verifier tables
+    // must remain idempotent.
+    for migration in pending.iter().filter(|m| m.version < 25) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(&mut *trial)
+            .await
+            .unwrap();
+    }
+    for migration in pending.iter().filter(|m| m.version >= 25) {
         sqlx::raw_sql(&migration.sql)
             .execute(&mut *trial)
             .await
@@ -256,7 +270,9 @@ pub async fn upgrade_from_three(pool: &PgPoolHandle, bundle: &SchemaMigrationBun
         .execute(db)
         .await
         .unwrap();
-    for migration in pending {
+    // Re-running runtime-settings (0004) and post-cutover migrations (0025+)
+    // preserves existing rows and constraints without reviving dropped verifier tables.
+    for migration in pending.iter().filter(|m| m.version == 4 || m.version >= 25) {
         sqlx::raw_sql(&migration.sql).execute(db).await.unwrap();
     }
     let error = sqlx::query("INSERT INTO runtime_settings VALUES ('zero','{}',0)")

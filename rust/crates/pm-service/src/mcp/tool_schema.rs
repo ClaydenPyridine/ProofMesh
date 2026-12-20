@@ -248,11 +248,7 @@ fn contract(name: &str, is_planner: bool) -> Contract {
                 "kind":{"type":"string","enum":["kit","barrier","literature","research"]},
                 "stage":bounded(128), "only_importable":{"type":"boolean","default":false},
                 "family_id":family_id(),
-                "metadata_filters":{
-                    "type":"object",
-                    "maxProperties":MAX_METADATA_FILTER_KEYS,
-                    "additionalProperties":{"type":"string","minLength":1,"maxLength":128}
-                },
+                "metadata_filters":metadata_filters_schema(),
                 "shift_regime":{"type":"string","enum":SHIFT_REGIMES},
                 "representation_kind":{"type":"string","enum":REPRESENTATION_KINDS},
                 "target_shift_regime":{"type":"string","enum":SHIFT_REGIMES},
@@ -424,4 +420,18 @@ fn hole_map(description: &str, values: Value) -> Value {
     // that only inspect properties, with the same contract for every other key.
     json!({"type":"object","description":description,"maxProperties":8,
            "properties":{"h1":values},"additionalProperties":values})
+}
+
+fn metadata_filters_schema() -> Value {
+    // Research benches define their own metadata keys; show one representative
+    // key for clients that require non-empty object properties alongside
+    // additionalProperties.
+    let value = family_id();
+    json!({
+        "type": "object",
+        "description": "Constrained exact-match research-bench metadata tags (up to 8 lowercase_snake keys).",
+        "maxProperties": MAX_METADATA_FILTER_KEYS,
+        "properties": {"classification": value},
+        "additionalProperties": value,
+    })
 }

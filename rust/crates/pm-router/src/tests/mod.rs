@@ -1075,6 +1075,19 @@ fn default_state_serves_every_phase_one_route() {
     assert!((state().online_window_seconds() - 300.0).abs() < f64::EPSILON);
 }
 
+fn post_json(uri: &str, token: Option<&str>, payload: Value) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(tok) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    builder
+        .body(Body::from(payload.to_string()))
+        .expect("json request")
+}
+
 struct StubMetrics;
 
 #[async_trait::async_trait]

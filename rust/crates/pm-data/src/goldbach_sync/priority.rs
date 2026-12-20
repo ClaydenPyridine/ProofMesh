@@ -90,7 +90,12 @@ async fn reopen(db: &mut PgConnection, id: &str) -> Result<(), DataError> {
         .bind(id).execute(db).await?;
     Ok(())
 }
-async fn retire(db: &mut PgConnection, id: &str, prior: &str, at: f64) -> Result<(), DataError> {
+async fn retire(
+    db: &mut PgConnection,
+    id: &str,
+    prior: &str,
+    at: f64,
+) -> Result<Option<String>, DataError> {
     note(db, id, "goldbach_retired_from", prior, at).await?;
     sqlx::query("UPDATE tasks SET status='GOLDBACH_PROVED' WHERE task_id=$1")
         .bind(id)
@@ -127,7 +132,7 @@ async fn retire(db: &mut PgConnection, id: &str, prior: &str, at: f64) -> Result
     .bind(id)
     .execute(&mut *db)
     .await?;
-    let retired_cert_workers: Vec<Option<String>> = sqlx::query_scalar(
+    let retired_worker: Option<Option<String>> = sqlx::query_scalar(
         "WITH target AS (
              SELECT task_id, status, worker_id
              FROM certificate_jobs
@@ -141,14 +146,9 @@ async fn retire(db: &mut PgConnection, id: &str, prior: &str, at: f64) -> Result
          RETURNING CASE WHEN target.status = 'CLAIMED' THEN target.worker_id END",
     )
     .bind(id)
-    .fetch_all(&mut *db)
+    .fetch_optional(&mut *db)
     .await?;
-    crate::worker_slots::release_worker_slots_from_iter(
-        db,
-        retired_cert_workers.iter().filter_map(Option::as_deref),
-    )
-    .await?;
-    Ok(())
+    Ok(retired_worker.flatten())
 }
 
 const ROTATION: &str = "goldbach_host_priority_rotation";
@@ -309,6 +309,7 @@ pub(super) async fn apply(
     }
     let (mut pauses, mut retirements) = (0, 0);
     let mut transitions = Vec::new();
+    let mut retired_workers = Vec::new();
     for detail in &details {
         let id = &detail.task_id;
         if id.len() > 200 || !pm_domain::is_goldbach_gap_id(id) {
@@ -332,7 +333,7 @@ pub(super) async fn apply(
         }
         match detail.state {
             ExternalState::Solved => {
-                retire(&mut tx, id, &status, now).await?;
+                retired_workers.extend(retire(&mut tx, id, &status, now).await?);
                 retirements += 1;
             }
             ExternalState::Open => reopen(&mut tx, id).await?,
@@ -358,6 +359,13 @@ pub(super) async fn apply(
             }
         }
     }
+    // Never hold a worker row while waiting on a later task/certificate.
+    // Aggregate across the entire batch before locking workers in ID order.
+    crate::worker_slots::release_worker_slots_from_iter(
+        &mut tx,
+        retired_workers.iter().map(String::as_str),
+    )
+    .await?;
     if let Some(after) = rotation {
         sqlx::query("INSERT INTO runtime_settings(name,value,version) VALUES($1,$2,1)
             ON CONFLICT(name) DO UPDATE SET value=EXCLUDED.value,version=runtime_settings.version+1")

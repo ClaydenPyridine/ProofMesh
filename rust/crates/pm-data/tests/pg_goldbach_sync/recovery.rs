@@ -640,3 +640,53 @@ async fn priority_recovery(config: PgPoolConfig) {
     assert_eq!(done.progress().priority_sync_runs, 3);
     assert_eq!(done.progress().retry_after, 0.);
 }
+
+#[tokio::test]
+async fn retirement_locks_all_tasks_before_releasing_shared_worker() {
+    use std::time::Duration;
+    isolated_schema(|mut config| async move {
+        let pool = setup(&config).await;
+        sqlx::raw_sql(
+            "UPDATE tasks SET priority=60;
+             INSERT INTO verifier_workers(worker_id,trusted,member_id,backend,max_concurrency,active_jobs,last_heartbeat_at)
+             VALUES('shared',1,'ada','lean',4,3,6000);
+             INSERT INTO certificate_jobs(task_id,merge_version,source_sha256,baseline_id,baseline_json,status,created_at,worker_id)
+             SELECT task_id,1,'sha','base','{}','CLAIMED',6000,'shared' FROM tasks;",
+        ).execute(pool.pool()).await.unwrap();
+        config.max_connections = 1;
+        let sync = PgPoolHandle::connect(&config).await.unwrap();
+        let batch = Batch::plan(&sync, 6000., 20).await.unwrap();
+        assert_eq!(batch.ids(), ["L-idle", TARGET]);
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(sync.pool()).await.unwrap();
+        // Hold T2 as a certificate completion would, then let sync retire T1.
+        let mut writer = pool.begin_read_write().await.unwrap();
+        for query in [
+            "SELECT 1 FROM tasks WHERE task_id=$1 FOR NO KEY UPDATE",
+            "SELECT 1 FROM certificate_jobs WHERE task_id=$1 FOR NO KEY UPDATE",
+        ] {
+            sqlx::query(query).bind(TARGET).fetch_one(&mut *writer).await.unwrap();
+        }
+        let solved = [TARGET, "L-idle"].map(|id| detail(id, json!({"proved":true})));
+        let pending = batch.apply(&sync, solved.into(), 6000.);
+        tokio::pin!(pending);
+        let blocked = async {
+            while !sqlx::query_scalar::<_,bool>("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))")
+                .bind(pid).fetch_one(&mut *writer).await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = &mut pending => panic!("expected sync to wait for T2: {result:?}"),
+            observed = tokio::time::timeout(Duration::from_secs(5), blocked) => observed.unwrap(),
+        }
+        // NOWAIT catches the old AB-BA cycle without relying on deadlock detection.
+        sqlx::query("SELECT 1 FROM verifier_workers WHERE worker_id='shared' FOR UPDATE NOWAIT")
+            .fetch_one(&mut *writer).await.expect("sync locked worker before T2");
+        writer.rollback().await.unwrap();
+        assert_eq!(pending.await.unwrap().progress().fast_retirements, 2);
+        let remaining: i32 = sqlx::query_scalar("SELECT active_jobs FROM verifier_workers WHERE worker_id='shared'")
+            .fetch_one(pool.pool()).await.unwrap();
+        assert_eq!(remaining, 1);
+    }).await;
+}

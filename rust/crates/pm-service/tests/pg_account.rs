@@ -255,7 +255,7 @@ async fn prover_instances_lifecycle_matches_instances_py() {
 
 #[tokio::test]
 async fn invite_redeem_trust_and_revoke_match_invites_py() {
-    let Some((pool, repo, cleanup)) = fixture().await else {
+    let Some((_pool, repo, cleanup)) = fixture().await else {
         return;
     };
     let svc = InviteTokenService::new(repo).with_secrets(FixedSecrets::new());

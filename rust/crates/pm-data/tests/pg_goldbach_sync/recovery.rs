@@ -690,3 +690,39 @@ async fn retirement_locks_all_tasks_before_releasing_shared_worker() {
         assert_eq!(remaining, 1);
     }).await;
 }
+
+#[tokio::test]
+async fn retirement_releases_only_claimed_certificate_in_mixed_batch() {
+    isolated_schema(|config| async move {
+        let pool = setup(&config).await;
+        // The queued job retains an old worker ID. A third, live lease makes
+        // a double decrement visible even with GREATEST(0, active_jobs - n).
+        sqlx::raw_sql(
+            "UPDATE tasks SET priority=60;
+             INSERT INTO tasks(task_id,module_name,frozen_statement,imports,backend,priority)
+             VALUES('L-live','Synthetic','fixture','[]','lean',10);
+             INSERT INTO verifier_workers(worker_id,trusted,member_id,backend,max_concurrency,active_jobs,last_heartbeat_at)
+             VALUES('shared',1,'ada','lean',4,2,6000);
+             INSERT INTO certificate_jobs(task_id,merge_version,source_sha256,baseline_id,baseline_json,status,created_at,worker_id,lease_epoch,lease_expires_at)
+             VALUES ('L-target',1,'sha','base','{}','CLAIMED',5900,'shared',1,6600),
+                    ('L-idle',1,'sha','base','{}','QUEUED',5900,'shared',1,NULL),
+                    ('L-live',1,'sha','base','{}','CLAIMED',5900,'shared',2,6900);",
+        ).execute(pool.pool()).await.unwrap();
+
+        let batch = Batch::plan(&pool, 6000., 20).await.unwrap();
+        assert_eq!(batch.ids(), ["L-idle", TARGET]);
+        let solved = [TARGET, "L-idle"].map(|id| detail(id, json!({"proved":true})));
+        let result = batch.apply(&pool, solved.into(), 6000.).await.unwrap();
+        assert_eq!(result.progress().fast_retirements, 2);
+
+        let (slots, failed, live): (i32, i64, i64) = sqlx::query_as(
+            "SELECT w.active_jobs,
+                    count(*) FILTER (WHERE c.task_id IN ('L-idle','L-target') AND c.status='FAILED'),
+                    count(*) FILTER (WHERE c.task_id='L-live' AND c.worker_id=w.worker_id AND c.status='CLAIMED'
+                                     AND c.lease_epoch=2 AND c.lease_expires_at=6900)
+             FROM verifier_workers w CROSS JOIN certificate_jobs c
+             WHERE w.worker_id='shared' GROUP BY w.active_jobs",
+        ).fetch_one(pool.pool()).await.unwrap();
+        assert_eq!((slots, failed, live), (1, 2, 1));
+    }).await;
+}

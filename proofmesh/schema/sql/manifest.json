@@ -193,9 +193,15 @@
     },
     {
       "version": 24,
+      "name": "project-work-sources",
+      "sql": "migrations/0024-project-work-sources.sql",
+      "checksum": "3aa7685fc65b0ba8d9ef423be702240997927903dc0275fa59f404b4ce9192d1"
+    },
+    {
+      "version": 25,
       "name": "drop-verifier-tables",
-      "sql": "migrations/0024-drop-verifier-tables.sql",
-      "checksum": "45fb867c65287807b1f267f76af3582399a3847328ddb0d411be9cd0aeb07d35"
+      "sql": "migrations/0025-drop-verifier-tables.sql",
+      "checksum": "9b8ebbd37de094e0fe228ff11cf6884968512b10197829489832365e0b990e20"
     }
   ]
 }

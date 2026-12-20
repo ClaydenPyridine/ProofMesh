@@ -443,7 +443,7 @@ async fn all_15_orthogonal_tools_route_every_mode_view_scope_and_action() {
     }
 
     // 3 & 4. submit_proof (draft, final, default) + get_verification_job.
-    // Built-in verifier queue retired in migration 0024: delivery fails closed
+    // Built-in verifier queue retired in migration 0025: delivery fails closed
     // while input validation errors still trigger before queue dispatch.
     let args = json!({
         "mode": "draft",

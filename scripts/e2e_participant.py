@@ -84,7 +84,7 @@ def exercise(url, token, db, proxy, author):
         assert exc.code == 404 and body.get("error") == "route_not_taken_over", (exc.code, body)
     else:
         raise AssertionError("retired /api/verifiers/heartbeat unexpectedly succeeded")
-    print("Host confirmed migration 0024 dropped built-in verifier tables and routes", flush=True)
+    print("Host confirmed migration 0025 dropped built-in verifier tables and routes", flush=True)
     # A reconnecting Agent can acknowledge its first delivery without polling.
     with db.transaction() as conn:
         notice = broadcasts.publish(conn, "host", "maintenance", "Maintenance notice")

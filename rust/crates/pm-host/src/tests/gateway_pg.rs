@@ -86,7 +86,7 @@ async fn check_gateway(config: HostConfig, fixture_config: PgPoolConfig) {
         serde_json::from_str::<Value>(&empty.text().await.unwrap()).unwrap()["status"],
         "NOT_QUEUED"
     );
-    // Built-in certificate_jobs retired in migration 0024: RBAC still denies
+    // Built-in certificate_jobs retired in migration 0025: RBAC still denies
     // unauthorized callers while authorized owners see NOT_QUEUED.
     for denied in ["gateway-other", "gateway-reader"] {
         assert_eq!(

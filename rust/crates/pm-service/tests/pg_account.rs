@@ -310,7 +310,7 @@ async fn invite_redeem_trust_and_revoke_match_invites_py() {
         .unwrap_err();
     assert!(matches!(exhausted, DomainError::Forbidden(_)));
 
-    // Promote to trusted_verifier (built-in verifier_workers retired in migration 0024)
+    // Promote to trusted_verifier (built-in verifier_workers retired in migration 0025)
     let promoted = svc
         .set_member_token_trusted(&redeemed.token_id, true, 1030.0)
         .await

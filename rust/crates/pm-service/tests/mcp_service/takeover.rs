@@ -77,7 +77,7 @@ async fn expired_lease_takeover_starts_a_fresh_budget_round() {
         "expired takeover must not inherit consumed verify_attempts_used"
     );
 
-    // Built-in verifier queue retired in migration 0024: verify_draft fails
+    // Built-in verifier queue retired in migration 0025: verify_draft fails
     // closed with the retired-queue message (never a stale budget error).
     let draft_reply = unwrap_reply(
         svc.dispatch(

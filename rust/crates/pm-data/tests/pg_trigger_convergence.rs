@@ -7,7 +7,7 @@
 //!   force-release, pause/resume, overdue takeover, replan, and DB rollback;
 //! - Explicit transaction `node_summary_changes` cursor maintenance across all
 //!   node and failure write paths plus atomic rollback;
-//! - Migration 0024 drops all built-in verifier tables and their outbox triggers.
+//! - Migration 0025 drops all built-in verifier tables and their outbox triggers.
 
 #[path = "common/test_schema.rs"]
 mod test_schema;
@@ -253,7 +253,7 @@ async fn fresh_and_upgraded_schemas_match_pg_trigger_inventory_and_preserve_audi
         );
     }
 
-    // Upgrade to latest (including 0024 which drops built-in verifier tables and triggers).
+    // Upgrade to latest (including 0025 which drops built-in verifier tables and triggers).
     apply_schema_migrations(&upg_pool, &full_bundle, 1_700_000_010.0)
         .await
         .unwrap();
@@ -262,7 +262,7 @@ async fn fresh_and_upgraded_schemas_match_pg_trigger_inventory_and_preserve_audi
     // Fresh and upgraded schemas must expose the exact same 4 user triggers:
     // 2 permanent 0012 tamper-proof guards + 2 disabled opt-in outbox triggers
     // (capture_terminal_job and capture_verification_event were dropped with
-    // verification_jobs in migration 0024).
+    // verification_jobs in migration 0025).
     assert_eq!(fresh_triggers, upgraded_triggers);
     let expected: Vec<(String, String, String)> = vec![
         (

@@ -346,7 +346,7 @@ async fn legacy_aliases_match_canonical_execution_and_idempotency_in_postgres() 
     assert_eq!(renew_legacy, renew_canon);
     assert_eq!(renew_legacy["lease_epoch"], lease_epoch);
 
-    // 3. Built-in verifier queue retired in migration 0024: legacy `verify_draft`
+    // 3. Built-in verifier queue retired in migration 0025: legacy `verify_draft`
     //    and canonical `submit_proof(mode="draft")` fail closed with identical
     //    error payloads.
     let draft_args = json!({

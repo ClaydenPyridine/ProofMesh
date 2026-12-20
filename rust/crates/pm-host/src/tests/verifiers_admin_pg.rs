@@ -97,7 +97,7 @@ async fn run_contract_checks(config: HostConfig, fixture_config: PgPoolConfig, d
 
     // Seed a task + leased node so outcomes and broadcasts.leases are non-empty.
     // Built-in verifier tables (`verifier_workers`, `verification_jobs`, ...) were
-    // dropped in migration 0024 (#1018), so both `/api/verifiers` and
+    // dropped in migration 0025 (#1018), so both `/api/verifiers` and
     // `/api/admin/overview` report empty built-in worker/job projections cleanly.
     sqlx::query(
         "INSERT INTO tasks (task_id, module_name, frozen_statement, imports, backend, status, dispatch_enabled)
@@ -190,7 +190,7 @@ async fn run_contract_checks(config: HostConfig, fixture_config: PgPoolConfig, d
     let client = Client::new();
 
     // -----------------------------------------------------------------------
-    // 1. GET /api/verifiers — auth, post-0024 empty pool schema, ETag
+    // 1. GET /api/verifiers — auth, post-0025 empty pool schema, ETag
     // -----------------------------------------------------------------------
     assert_eq!(
         client.get(&verifiers_url).send().await.unwrap().status(),
@@ -307,7 +307,7 @@ async fn run_contract_checks(config: HostConfig, fixture_config: PgPoolConfig, d
     let deployment = overview["config"]["deployment"].as_array().unwrap();
     assert!(!deployment.is_empty());
 
-    // live section (built-in verifier tables retired in migration 0024)
+    // live section (built-in verifier tables retired in migration 0025)
     assert!(overview["live"]["runtime"]["version"].is_string());
     assert_eq!(overview["live"]["online"]["verifiers"]["jobs"]["QUEUED"], 0);
     assert_eq!(overview["live"]["outcomes"]["tasks_total"], 1);

@@ -117,7 +117,7 @@ async fn run_contract(
     );
     assert_eq!(recorded[0], (0, "base-ddl".to_string(), String::new()));
 
-    // Base DDL + migrations 0001..0024 leave core tables present and all 21
+    // Base DDL + migrations 0001..0025 leave core tables present and all 21
     // retired Verifier tables dropped (including after a second migrate run).
     for relation in [
         "nodes",
@@ -216,7 +216,7 @@ async fn run_contract(
             .unwrap();
     assert!(
         resurrected.is_none(),
-        "second apply must not resurrect tables dropped by migration 0024"
+        "second apply must not resurrect tables dropped by migration 0025"
     );
 
     // Empty-board housekeeping must really acquire leadership. A standby
@@ -516,7 +516,7 @@ async fn run_legacy_repair_contract(
             .unwrap();
     assert!(
         dropped_owner_table.is_none(),
-        "migration 0024 must drop verifier_worker_owners after historical repair"
+        "migration 0025 must drop verifier_worker_owners after historical repair"
     );
     let proposal_status: String = sqlx::query_scalar(
         "SELECT status FROM replan_proposals WHERE proposal_id='repair_proposal'",

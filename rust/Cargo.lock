@@ -1205,6 +1205,7 @@ version = "3.3.0"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
+ "hmac",
  "pm-domain",
  "regex",
  "regex-automata",

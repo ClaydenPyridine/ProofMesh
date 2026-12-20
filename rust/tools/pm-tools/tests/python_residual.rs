@@ -94,10 +94,7 @@ fn detects_drift_and_invalid_metadata() {
     }
 }
 
-const CRATES: &[&str] = &[
-    "rust/crates/pm-host/",
-    "rust/tools/pm-tools/",
-];
+const CRATES: &[&str] = &["rust/crates/pm-host/", "rust/tools/pm-tools/"];
 
 fn runtime_file(path: &str) -> bool {
     if path.contains("/tests/") || path.ends_with("/tests.rs") {

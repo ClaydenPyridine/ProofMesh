@@ -96,7 +96,11 @@ async fn expired_lease_takeover_starts_a_fresh_budget_round() {
         )
         .await,
     );
-    assert_eq!(draft_reply["result"]["isError"], json!(true), "{draft_reply}");
+    assert_eq!(
+        draft_reply["result"]["isError"],
+        json!(true),
+        "{draft_reply}"
+    );
     assert!(
         draft_reply["result"]["content"][0]["text"]
             .as_str()

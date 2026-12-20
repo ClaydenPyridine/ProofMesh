@@ -454,7 +454,14 @@ async fn all_15_orthogonal_tools_route_every_mode_view_scope_and_action() {
     call_bad(&svc, &prover, "submit_proof", args, "retired").await;
     let missing_job = format!("vj_{}", "0".repeat(32));
     let args = json!({"job_id": missing_job});
-    call_bad(&svc, &prover, "get_verification_job", args, "verification job not found").await;
+    call_bad(
+        &svc,
+        &prover,
+        "get_verification_job",
+        args,
+        "verification job not found",
+    )
+    .await;
     let bad_draft_tokens = json!({
         "mode": "draft",
         "node_id": "n_direct",

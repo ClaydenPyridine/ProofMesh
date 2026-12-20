@@ -376,11 +376,11 @@ async fn run_schema_bootstrap_contract(
         .unwrap();
     assert_eq!(current_schema, schema);
     let mut previous = bundle.clone();
-    previous.migrations.retain(|m| m.version <= 8);
+    previous.migrations.retain(|m| m.version <= 9);
     let report = apply_schema_migrations(&pool, &previous, 1234.5)
         .await
         .unwrap();
-    assert_eq!(report.applied_versions, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(report.applied_versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
     sqlx::raw_sql(
         "INSERT INTO tasks(task_id,module_name,frozen_statement,imports,backend) VALUES('fixture','Demo','True','[]','lean');
          INSERT INTO nodes(node_id,task_id,statement,imports) VALUES('before','fixture','True','[]');
@@ -396,7 +396,7 @@ async fn run_schema_bootstrap_contract(
         .await
         .unwrap();
     let report = apply_schema_migrations(&pool, bundle, 1235.).await.unwrap();
-    assert_eq!(report.applied_versions, versions_after(bundle, 8));
+    assert_eq!(report.applied_versions, versions_after(bundle, 9));
     let trigger_modes:Vec<(String,String)>=sqlx::query_as("SELECT tgname,tgenabled::text FROM pg_trigger WHERE tgrelid IN
         ('verifications'::regclass,'runtime_settings'::regclass) AND tgname LIKE 'capture_%' ORDER BY tgname")
         .fetch_all(pool.pool()).await.unwrap();

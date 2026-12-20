@@ -138,7 +138,7 @@ async fn run_http_mcp_contract(config: HostConfig, fixture: PgPoolConfig) {
         serde_json::from_str(claim_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let lease_epoch = claim_payload["lease_epoch"].as_i64().unwrap();
 
-    // 2. Built-in verifier queue retired in migration 0023:
+    // 2. Built-in verifier queue retired in migration 0024:
     //    HTTP `POST /api/verification-jobs` returns 503 Service Unavailable and
     //    MCP `submit_proof(mode="draft")` returns `isError=true` with matching message.
     let (status, headers, body) = call(

@@ -112,11 +112,11 @@ fn verify(actual: &Value, expected: &Value, reference_model: &Value) -> Result<(
             "/public/recent_activity/recent_notes",
         ],
     )?;
-    // Built-in verifier tables were retired in migration 0023.
+    // Built-in verifier tables were retired in migration 0024.
     if actual["private"]["leaderboards"]["verifiers"] != json!([])
         || actual["public"]["leaderboards"]["verifiers"] != json!([])
     {
-        return Err("expected empty verifier leaderboards after migration 0023".into());
+        return Err("expected empty verifier leaderboards after migration 0024".into());
     }
     let completion = actual
         .pointer("/public/recent_activity/recent_completions/0")

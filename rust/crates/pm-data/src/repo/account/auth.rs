@@ -94,7 +94,7 @@ pub(super) async fn github_activity(
     }
     let _ = stale;
     let workers = if setup {
-        // Built-in verifier worker tables were retired in migration 0023 (#985 / #1018).
+        // Built-in verifier worker tables were retired in migration 0024 (#985 / #1018).
         vec![]
     } else {
         vec![]

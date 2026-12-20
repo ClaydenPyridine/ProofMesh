@@ -496,7 +496,7 @@ async fn postgres_phase3_nodes_cas_and_chaos_contract() {
         lease_ttl_seconds: 600.0,
         now: now + 65.0,
     };
-    // Built-in verifier queue tables were retired in migration 0023:
+    // Built-in verifier queue tables were retired in migration 0024:
     // enqueue fails closed with Unavailable and lookup returns None.
     assert!(matches!(
         repo.enqueue_verification_job(&draft_req).await,

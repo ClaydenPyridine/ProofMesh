@@ -1,6 +1,6 @@
--- Migration 0023 (#985 / #1018): drop built-in Verifier queue, worker, admission,
+-- Migration 0024 (#985 / #1018): drop built-in Verifier queue, worker, admission,
 -- metrics, certificate, and module-build tables after cutover to external
--- ProofMesh-Verifier. Historical migrations 0001-0022 remain immutable.
+-- ProofMesh-Verifier. Historical migrations 0001-0023 remain immutable.
 DROP TABLE IF EXISTS verification_attempt_receipts CASCADE;
 DROP TABLE IF EXISTS verification_attempts CASCADE;
 DROP TABLE IF EXISTS verification_jobs CASCADE;

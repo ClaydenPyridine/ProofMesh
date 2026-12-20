@@ -187,9 +187,15 @@
     },
     {
       "version": 23,
+      "name": "project-knowledge-entries",
+      "sql": "migrations/0023-project-knowledge-entries.sql",
+      "checksum": "fe69ef632308b912b4969b0719f1421c09b7043927b465ee9a0fb82d57b7fa0c"
+    },
+    {
+      "version": 24,
       "name": "drop-verifier-tables",
-      "sql": "migrations/0023-drop-verifier-tables.sql",
-      "checksum": "d85615ac294421c44c1a13cc5354e13b048de84e39bd852bb3821f71e0e7e268"
+      "sql": "migrations/0024-drop-verifier-tables.sql",
+      "checksum": "45fb867c65287807b1f267f76af3582399a3847328ddb0d411be9cd0aeb07d35"
     }
   ]
 }

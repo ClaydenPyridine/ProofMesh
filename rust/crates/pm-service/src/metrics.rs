@@ -1,5 +1,5 @@
 //! Lightweight Prometheus metrics exporter after built-in Verifier retirement
-//! (migration 0023 / #985 / #1018).
+//! (migration 0024 / #985 / #1018).
 
 use pm_data::{DataError, MetricsRepository};
 use pm_domain::{render_prometheus_metrics, DomainError, HostRuntimeMetrics};

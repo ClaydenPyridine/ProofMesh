@@ -253,7 +253,7 @@ async fn check_mcp_planner(config: HostConfig, rolled_back: HostConfig, fixture:
     assert_eq!(claim_payload["node_id"], "node-1");
     assert_eq!(claim_payload["lease_epoch"], 1);
 
-    // 2. Built-in verifier queue retired in migration 0023:
+    // 2. Built-in verifier queue retired in migration 0024:
     //    REST POST /api/verification-jobs -> 503 Service Unavailable;
     //    GET /api/verification-jobs/{id} -> 404 Not Found.
     let enqueue_req = Request::builder()

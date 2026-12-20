@@ -707,7 +707,7 @@ async fn native_mcp_verification_jobs_skeleton_and_refinement_flow() {
     };
     let svc = McpService::new(fx.repo.clone(), opt_in_config);
 
-    // 1. Claim n_verify -> built-in verifier queue retired in migration 0023:
+    // 1. Claim n_verify -> built-in verifier queue retired in migration 0024:
     //    verify_draft / submit_proof return isError=true ("retired"),
     //    get_verification_job returns isError=true ("verification job not found").
     let claimed = tool_json(&unwrap_reply(
@@ -1099,7 +1099,7 @@ async fn input_validation_parity_tokens_paired_submission_fragments_and_modules(
     );
     assert_eq!(bad_hole_dep["result"]["isError"], true);
 
-    // 5. Built-in verifier queue retired in migration 0023: verify_draft returns isError=true.
+    // 5. Built-in verifier queue retired in migration 0024: verify_draft returns isError=true.
     let draft_retired = unwrap_reply(
         svc.dispatch(
             &ada,
@@ -1378,7 +1378,7 @@ async fn native_get_task_overview_projects_counterexamples_aggregates_proposals_
         .as_array()
         .unwrap();
     assert_eq!(job_refs.len(), 2);
-    // Built-in public_verification_jobs retired in migration 0023: owner lookup returns empty.
+    // Built-in public_verification_jobs retired in migration 0024: owner lookup returns empty.
     assert!(job_refs
         .iter()
         .any(|entry| { entry["job_id"] == readable_job && entry["caller_readable"] == false }));

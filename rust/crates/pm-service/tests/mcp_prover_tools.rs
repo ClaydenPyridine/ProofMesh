@@ -521,7 +521,7 @@ mod failure_history {
         assert!(row.get("[COMPILER-VERIFIED]").is_none());
         assert_eq!(row["count_counterexample"]["instance"], wrapped("toy"));
         assert_eq!(row["count_counterexample"]["disposition"], "CONFIRMED");
-        // Built-in public_verification_jobs retired in migration 0023: owner lookup returns empty.
+        // Built-in public_verification_jobs retired in migration 0024: owner lookup returns empty.
         assert_eq!(
             row["verification_job_refs"],
             json!([{"job_id":visible, "caller_readable":false}])

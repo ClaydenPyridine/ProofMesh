@@ -138,7 +138,7 @@ async fn exercise_planner_and_settings(config: PgPoolConfig) {
         .is_none());
 
     // Built-in certificate_jobs and verifier_modules tables were retired in
-    // migration 0023 (#985 / #1018), so readiness/artifact/manifest reads
+    // migration 0024 (#985 / #1018), so readiness/artifact/manifest reads
     // report empty/false cleanly without touching dropped tables.
     let id = "L-goldbach-pg-1";
     sqlx::query("UPDATE tasks SET merged_source='synthetic',merge_version=2 WHERE task_id=$1")

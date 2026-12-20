@@ -12,9 +12,9 @@ use async_trait::async_trait;
 use axum::Router;
 use pm_data::{
     queue_channel_for_schema, AccountAdminRepository, AuthRepository, ClusterRepository,
-    LeaseReclaimer, McpProverRepository, MetricsRepository, NodeWriteRepository, PgPoolConfig,
-    PgPoolHandle, PgRepositories, PgSystemRepository, PlannerWriteRepository,
-    RuntimeSettingsRepository, SchemaMigrationRepository,
+    McpProverRepository, MetricsRepository, NodeWriteRepository, PgPoolConfig, PgPoolHandle,
+    PgRepositories, PgSystemRepository, PlannerWriteRepository, RuntimeSettingsRepository,
+    SchemaMigrationRepository,
 };
 use pm_domain::{
     AdminMemberTokenRecord, AdminSetting, CreateInviteInput, CreateTaskInput, CreatedInvite,

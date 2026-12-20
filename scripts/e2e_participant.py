@@ -1,14 +1,17 @@
-"""Run the participant image against real pm-host, PostgreSQL 16 and Lean.
+"""Run the participant image against real pm-host, PostgreSQL 16, independent ProofMesh-Verifier and Lean.
 
-Linux Docker bridge only. Start an isolated database, seed only a signed-in
-GitHub session and an open public example, then exercise the normal device, MCP and
-queue routes. pm-host serves device activation, MCP, verification job settlement and
-queue routes natively.
+Linux Docker only. Start an isolated database, seed only a signed-in GitHub
+session and an open public example, exercise the device, MCP and retired
+verifier boundaries against pm-host, then verify real Lean + Mathlib execution
+and signed receipts through the independent ProofMesh-Verifier server and
+candidate participant image.
 """
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -71,19 +74,17 @@ def exercise(url, token, db, proxy, author):
         return json.loads(result["content"][0]["text"])
 
     with db.transaction(write=False) as conn:
-        worker = conn.execute("SELECT * FROM verifier_workers WHERE member_id='member'").fetchone()
-        assert worker["trusted"] == 0 and worker["backend"] == "lean"
-        checks = json.loads(worker["selfcheck_state"])
-        assert all(checks[k]["ok"] for k in ("L1", "L1_MATHLIB"))
-        assert json.loads(worker["capabilities"])["participant_shared_drafts"] is True
-    # If the participant filter regresses, these jobs win over the real draft.
-    with db.transaction() as conn:
-        conn.execute("""INSERT INTO verification_jobs
-            (job_id,kind,backend,source,created_at,priority,trust_tier,preferred_member_id)
-            VALUES ('private','L1','lean','example : True := by trivial',?,999,'DRAFT','outsider'),
-                   ('formal','L1','lean','example : True := by trivial',?,999,'AUTHORITATIVE',NULL)""",
-                     (time.time(), time.time()))
-    print("Host accepted L1 and L1_MATHLIB", flush=True)
+        assert conn.execute("SELECT to_regclass('verifier_workers')").fetchone()[0] is None
+        assert conn.execute("SELECT to_regclass('verification_jobs')").fetchone()[0] is None
+    try:
+        request(url, "/api/verifiers/heartbeat", token, {})
+    except HTTPError as exc:
+        body = json.load(exc)
+        exc.close()
+        assert exc.code == 404 and body.get("error") == "route_not_taken_over", (exc.code, body)
+    else:
+        raise AssertionError("retired /api/verifiers/heartbeat unexpectedly succeeded")
+    print("Host confirmed migration 0024 dropped built-in verifier tables and routes", flush=True)
     # A reconnecting Agent can acknowledge its first delivery without polling.
     with db.transaction() as conn:
         notice = broadcasts.publish(conn, "host", "maintenance", "Maintenance notice")
@@ -104,39 +105,192 @@ def exercise(url, token, db, proxy, author):
                  harness="codex", task_ids=["even_sum_bound"])
     assert claim.get("node_id") == "demo_root", claim.get("reason")
     common = dict(node_id="demo_root", agent_id=author, lease_epoch=claim["lease_epoch"])
-    for proof, expected in [("by exact Nat.le_refl 99", False), ("by decide", True)]:
-        sid = secrets.token_hex(12)
-        receipt = call("verify_draft", **common, proof_body=proof, submission_id=sid)
-        print("Submitted", receipt["status"], flush=True)
-        for _ in range(240):
-            if receipt.get("status") in ("DONE", "FAILED"):
-                break
-            time.sleep(1)
-            receipt = call("get_verification_job", job_id=receipt["job_id"])
-        with db.transaction(write=False) as conn:
-            job = conn.execute("SELECT * FROM verification_jobs WHERE submission_id=?", (sid,)).fetchone()
-            if not job:
-                raise AssertionError(("No verifier job", receipt["status"], (receipt.get("result") or {}).get("errors")))
-            print("Worker receipt", job["status"], job["execution_class"], flush=True)
-            assert job["preferred_member_id"] == author
-            assert job["worker_id"] == worker["worker_id"]
-            assert job["backend"] == "lean" and job["trust_tier"] == "DRAFT"
-            assert job["worker_member_id"] == "member" and job["requires_mathlib"]
-            result = json.loads(job["result_json"])
-            assert result["compiler_checked"] and result["ok"] is expected
-            if not expected:
-                assert job["execution_class"] == "LEAN_DIAG"
-            public = receipt["result"]
-            print("verify_draft", receipt["status"], public.get("execution_class"), flush=True)
-            assert public["ok"] is expected and public["compiler_checked"]
-            assert receipt["status"] == job["status"]
-            assert public.get("execution_class") == job["execution_class"]
+    retired_draft = rpc(
+        "tools/call",
+        name="verify_draft",
+        arguments=dict(**common, proof_body="by decide", submission_id=secrets.token_hex(12)),
+    )
+    assert retired_draft.get("isError") is True, retired_draft
+    assert "retired" in retired_draft["content"][0]["text"], retired_draft
+    print("MCP verify_draft failed closed on retired built-in queue", flush=True)
     call("save_checkpoint", **common, release=True, note="Integration test", submission_id=secrets.token_hex(12))
     with db.transaction(write=False) as conn:
         assert conn.execute("SELECT status FROM nodes WHERE node_id='demo_root'").fetchone()[0] == "OPEN"
-        assert conn.execute("""SELECT COUNT(*) FROM verification_jobs WHERE job_id IN ('private','formal')
-                            AND status='QUEUED' AND attempts=0""").fetchone()[0] == 2
-    print(f"Lease released. Draft by {author} checked by member. Private and formal jobs untouched.", flush=True)
+    print(f"Lease released for {author}. Built-in verifier tables and routes remain retired.", flush=True)
+
+
+def exercise_independent_verifier(verifier_server, image, stack):
+    version = docker(
+        "run", "--rm", "--network=none", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true", image, "--version",
+    )
+    assert version, "participant image pm-worker --version returned empty output"
+    subprocess.run(
+        [
+            "docker", "run", "--rm", "--network=none",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+            "--tmpfs", "/tmp:mode=1777", "-e", "HOME=/tmp",
+            "--entrypoint", "/bin/sh", image, "-c",
+            "printf 'import Mathlib.Data.Nat.Prime.Basic\\nexample : 2 + 2 <= 8 := by decide\\n' | lake env lean --stdin",
+        ],
+        check=True,
+        timeout=240,
+    )
+    pin = docker(
+        "run", "--rm", "--network=none", "--entrypoint", "/bin/cat", image, "/project/lean-toolchain",
+    ).strip()
+    assert pin.startswith("leanprover/lean4:v"), pin
+    print(f"Participant image {image} verified pm-worker={version} and Mathlib ({pin})", flush=True)
+
+    submit, worker_tok, receipt_key = [secrets.token_hex(32) for _ in range(3)]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        addr = f"127.0.0.1:{sock.getsockname()[1]}"
+
+    def vpost(op, obj, tok, expected=200):
+        req = Request(
+            f"http://{addr}/v1/{op}",
+            json.dumps(obj).encode(),
+            {"Content-Type": "application/json", "Authorization": "Bearer " + tok},
+        )
+        try:
+            with urlopen(req, timeout=20) as resp:
+                assert resp.status == expected, (op, resp.status)
+                return json.load(resp)
+        except HTTPError as err:
+            err.close()
+            if err.code != expected:
+                raise
+            return None
+
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pm-participant-verify-")))
+    os.chmod(root, 0o755)
+    plans = root / "plans"
+    workspace = root / "workspace"
+    state = root / "state"
+    for directory, mode in ((plans, 0o755), (workspace, 0o777), (state, 0o700)):
+        directory.mkdir()
+        os.chmod(directory, mode)
+    revision = "a" * 40
+    for name, data in (
+        ("lean-toolchain", (pin + "\n").encode()),
+        ("lake-manifest.json", b"{}"),
+        (".proofmesh-revision", revision.encode()),
+    ):
+        target = workspace / name
+        target.write_bytes(data)
+        os.chmod(target, 0o644)
+
+    server_env = dict(
+        os.environ,
+        PM_VERIFY_BIND=addr,
+        PM_VERIFY_STATE=str(state),
+        PM_VERIFY_SUBMIT_TOKEN=submit,
+        PM_VERIFY_WORKER_TOKEN=worker_tok,
+        PM_VERIFY_RECEIPT_KEY=receipt_key,
+        PM_VERIFY_WORKER_ID="participant-worker",
+        PM_VERIFY_CAPABILITY="lean4:l1",
+        PM_VERIFY_ENVIRONMENT="lean436",
+    )
+
+    def start_verifier():
+        proc = subprocess.Popen([str(verifier_server)], env=server_env)
+        for _ in range(100):
+            if proc.poll() is not None:
+                raise RuntimeError(f"pm-verifier-server exited ({proc.returncode})")
+            try:
+                vpost("claim", {}, submit, 401)
+                return proc
+            except OSError:
+                time.sleep(0.05)
+        proc.terminate()
+        proc.wait(timeout=10)
+        raise RuntimeError("pm-verifier-server did not become ready")
+
+    def stop_verifier(proc):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    proc = start_verifier()
+    proc_box = [proc]
+    stack.callback(lambda: stop_verifier(proc_box[0]))
+    manifest_sha = hashlib.sha256(b"{}").hexdigest()
+    last_rid = None
+    last_result = None
+    for idx, (proof, expected_outcome, expected_failure) in enumerate([
+        ("by exact Nat.le_refl 99", "failed", "proof_rejected"),
+        ("by decide", "passed", None),
+    ]):
+        source = f"theorem demo_root : 2 + 2 <= 8 := {proof}\n"
+        rid = f"participant-e2e-{idx}-{secrets.token_hex(6)}"
+        job = dict(
+            schema_version=1,
+            project_id="demo",
+            bench_id="lean4-proof",
+            manifest_version="1",
+            request_id=rid,
+            work_id="demo_root",
+            work_version=1,
+            delivery_id=rid,
+            environment_id="lean436",
+            capability="lean4:l1",
+            content_sha256=hashlib.sha256(source.encode()).hexdigest(),
+        )
+        plan = dict(
+            request=job,
+            source=source,
+            signatures=["theorem demo_root : 2 + 2 <= 8"],
+            lean="/opt/lean/bin/lean",
+            directory="/verify/workspace",
+            toolchain=pin,
+            revision=revision,
+            manifest_sha256=manifest_sha,
+        )
+        plan_path = plans / (hashlib.sha256(rid.encode()).hexdigest() + ".json")
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        os.chmod(plan_path, 0o644)
+        vpost("enqueue", job, worker_tok, 401)
+        assert vpost("enqueue", job, submit)["status"] == "enqueued"
+        assert vpost("enqueue", job, submit)["status"] == "replayed"
+        vpost("complete", dict(job, outcome="passed", trusted=True), submit, 401)
+        subprocess.run(
+            [
+                "docker", "run", "--rm", "--network=host",
+                "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+                "--tmpfs", "/tmp:mode=1777",
+                "-v", f"{root}:/verify:rw",
+                "-e", "HOME=/tmp",
+                "-e", f"PM_VERIFY_URL=http://{addr}",
+                "-e", "PM_VERIFY_PLANS=/verify/plans",
+                "-e", f"PM_VERIFY_WORKER_TOKEN={worker_tok}",
+                "-e", "PM_VERIFY_WORKER_ID=participant-worker",
+                image, "--service-once",
+            ],
+            check=True,
+            timeout=180,
+        )
+        result = vpost("status", {"request_id": rid}, submit)
+        assert result["state"] == "completed", result
+        signed = result["signed"]
+        mac = hmac.digest(receipt_key.encode(), b"pm-verifier-v1\n" + signed["payload"].encode(), "sha256")
+        assert hmac.compare_digest(mac.hex(), signed["mac"])
+        receipt = json.loads(signed["payload"])
+        assert all(receipt[k] == v for k, v in job.items())
+        assert receipt["trusted"] is True
+        assert receipt["outcome"] == expected_outcome, receipt
+        assert receipt.get("failure_class") == expected_failure, receipt
+        print(f"Independent Verifier receipt {rid}: {receipt['outcome']}", flush=True)
+        last_rid = rid
+        last_result = result
+    stop_verifier(proc_box[0])
+    proc_box[0] = start_verifier()
+    assert vpost("status", {"request_id": last_rid}, submit) == last_result
+    print("Independent Verifier signed receipt persisted across server restart", flush=True)
 
 
 def exercise_registration(origin, db, service):
@@ -230,7 +384,7 @@ def run(args, stack):
                PROOFMESH_RUST_ALLOW_PUBLIC_BIND="1", PROOFMESH_RUST_PG_SCHEMA=schema,
                PROOFMESH_RUST_HOST_TOKEN=secrets.token_urlsafe(32), PROOFMESH_RUST_GITHUB_LOGIN="1",
                PROOFMESH_RUST_GITHUB_ENFORCED="1", PROOFMESH_OPEN_REGISTRATION="1",
-               PROOFMESH_CAPABILITIES="health,runtime,tasks,mcp,verifiers,github-device",
+               PROOFMESH_CAPABILITIES="health,runtime,tasks,mcp,github-device",
                PROOFMESH_RUST_BACKEND="lean", PROOFMESH_RUST_L1_SANDBOX="remote",
                RUST_LOG="error")
     def start_host():
@@ -332,21 +486,17 @@ def run(args, stack):
         if len(project) > 63:
             project = "pm-" + uuid.uuid5(uuid.NAMESPACE_URL, project).hex
         compose = root / "compose.yml"
-    dc = ["docker", "compose", "-p", project, "-f", str(compose)]
-    environment = dict(os.environ, PROOFMESH_URL=origin, PROOFMESH_TOKEN=verifier)
-    stack.callback(subprocess.run, dc + ["down", "-t", "2"], env=environment)
-    try:
-        if args.client:
-            device_login.deploy(origin, token, False)
-        else:
-            subprocess.run(dc + ["up", "-d", "--wait", "--wait-timeout", "360"], env=environment, check=True)
-        exercise(origin, issued["prover"]["token"], db, proxy, author)
-    except Exception:
-        with db.transaction(write=False) as conn:
-            for row in conn.execute("SELECT selfcheck_result FROM verifier_workers"):
-                checks = json.loads(row["selfcheck_result"] or "{}")
-                print({k: (v.get("ok"), v.get("execution_class")) for k, v in checks.items()})
-        raise
+    exercise(origin, issued["prover"]["token"], db, proxy, author)
+    if args.verifier_server:
+        image = args.image
+        if not image:
+            for line in (ROOT / "deploy/verifier/compose.yml").read_text(encoding="utf-8").splitlines():
+                parts = line.strip().split()
+                if len(parts) == 2 and parts[0] == "image:":
+                    image = parts[1]
+                    break
+        assert image, "missing participant image tag"
+        exercise_independent_verifier(args.verifier_server, image, stack)
 
 
 if __name__ == "__main__":
@@ -354,5 +504,7 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=Path, required=True)
     parser.add_argument("--fallback", type=Path, required=True)
     parser.add_argument("--client", type=Path)
+    parser.add_argument("--verifier-server", type=Path)
+    parser.add_argument("--image")
     with ExitStack() as resources:
         run(parser.parse_args(), resources)

@@ -142,7 +142,7 @@ pub(crate) fn parse_capabilities(raw: &str, source: &str) -> Result<BTreeSet<Rou
             }
             return Err(format!("invalid {source} {raw:?}; empty capability name"));
         }
-        if matches!(part, "research-closeout" | "closeout") {
+        if matches!(part, "research-closeout" | "closeout" | "verifiers") {
             tracing::warn!(
                 source,
                 capability = part,
@@ -188,7 +188,7 @@ pub(crate) fn parse_routes(
         }
         // A staging host can still have the former research branch's opt-in
         // setting. Drop only those exact spellings, never enable defaults.
-        if matches!(part, "research-closeout" | "closeout") {
+        if matches!(part, "research-closeout" | "closeout" | "verifiers") {
             tracing::warn!(
                 source,
                 route = part,

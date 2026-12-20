@@ -16,7 +16,7 @@ fn retired_routes_do_not_change_the_configured_takeover_set() {
                 _ => None,
             })
         };
-        for old in ["research-closeout", "closeout"] {
+        for old in ["research-closeout", "closeout", "verifiers"] {
             let routes = format!("health, {old}, runtime,live, {old},");
             assert_eq!(
                 config(&routes).unwrap().routes,

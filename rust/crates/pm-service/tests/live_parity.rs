@@ -236,6 +236,8 @@ fn rejects_status_drift_and_public_identity_leaks() {
     let expected: Value = serde_json::from_str(EXPECTED).unwrap();
     let model = &expected["private"]["leaderboards"]["models"][0];
     let mut sample = expected.clone();
+    sample["private"]["leaderboards"]["verifiers"] = json!([]);
+    sample["public"]["leaderboards"] = json!({"verifiers": []});
     sample["public"]["recent_activity"]["recent_completions"] = json!([{}]);
     verify(&sample, &expected, model).unwrap();
     sample["public"]["recent_activity"]["recent_completions"][0]["member_key"] = Value::Null;

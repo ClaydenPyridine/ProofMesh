@@ -3,22 +3,13 @@
 //! The wire contract mirrors `proofmesh/goldbach_host.py::gateway_snapshot`
 //! and the retired `server.py` admin routes: the submission gateway reads a
 //! plan view (eligible lean tasks) and a per-gap detail view with readiness
-//! flags. The SQL below is a verbatim port of the production Python queries;
-//! bind parameters keep the KProof artifact bounds explicit so the projection
-//! stays reviewable against `goldbach_contract`.
+//! flags. The SQL below is a verbatim port of the production Python queries.
 
 use super::rows::DecodeRow;
 use super::{list, optional, PgRepositories};
 use crate::DataError;
 use async_trait::async_trait;
 use sqlx::{postgres::PgRow, Row};
-
-/// `goldbach_contract.KPROOF_MAGIC` is five bytes (`KPRF\x01`).
-pub const KPROOF_MAGIC: [u8; 5] = [0x4B, 0x50, 0x52, 0x46, 0x01];
-/// `goldbach_contract.MAX_KPROOF_BYTES`.
-pub const KPROOF_MAX_BYTES: i64 = 8 * 1024 * 1024;
-/// A valid artifact is at least the magic plus one payload byte.
-pub const KPROOF_ARTIFACT_MIN_LEN: i64 = KPROOF_MAGIC.len() as i64 + 1;
 
 /// One plan-view candidate row.
 #[derive(Debug, Clone, PartialEq)]

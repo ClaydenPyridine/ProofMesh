@@ -1,7 +1,7 @@
 use super::*;
 
 /// Builds the full service graph, router, and optional Phase 2 background tasks
-/// (single-active `LeaseReclaimer` + `PgQueueNotifier`).
+/// (single-active `LeaseReclaimer` and opt-in loops).
 pub async fn build_host_runtime(
     config: &HostConfig,
     #[cfg(unix)] event_archive: Option<Arc<std::sync::Mutex<pm_host::archive::Archive>>>,

@@ -15,7 +15,7 @@ mod member_quota;
 mod test_schema;
 use pm_data::{
     queue_channel_for_schema, DataError, McpReadRepository, NodeWriteRepository, PgPoolConfig,
-    PgPoolHandle, PgQueueNotifier, PgRepositories, TaskRepository,
+    PgPoolHandle, PgRepositories, TaskRepository,
 };
 use pm_domain::*;
 use std::collections::HashSet;

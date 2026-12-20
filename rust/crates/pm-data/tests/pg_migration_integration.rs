@@ -385,8 +385,8 @@ async fn run_schema_bootstrap_contract(
         "INSERT INTO tasks(task_id,module_name,frozen_statement,imports,backend) VALUES('fixture','Demo','True','[]','lean');
          INSERT INTO nodes(node_id,task_id,statement,imports) VALUES('before','fixture','True','[]');
          ALTER TABLE verifications ENABLE TRIGGER capture_verification_result;
-         INSERT INTO verifications(node_id,lease_epoch,tier,backend,ok,guard_ok,duration_ms,compiler_checked,counts_toward_job_outcome)
-         VALUES('before',1,'L1','lean',1,1,1,1,1);",
+         INSERT INTO verifications(node_id,lease_epoch,tier,backend,ok,guard_ok,duration_ms,lean_error_digest,verifiable_fact,compiler_checked,counts_toward_job_outcome)
+         VALUES('before',1,'L1','lean',1,1,1,'','',1,1);",
     )
     .execute(pool.pool())
     .await

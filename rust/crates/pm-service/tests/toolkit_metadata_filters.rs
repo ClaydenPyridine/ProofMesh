@@ -234,9 +234,17 @@ async fn mcp_rejects_legacy_parity_class_and_malformed_metadata_without_widening
         )
         .await,
     );
-    assert!(
-        rpc.get("error").is_some(),
+    assert_eq!(
+        rpc["result"]["isError"],
+        json!(true),
         "legacy parity_class via search_knowledge must fail closed: {rpc}"
+    );
+    let err_text = rpc["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        err_text.contains("metadata_filters"),
+        "expected migration hint in MCP tool error: {err_text}"
     );
 
     // Bad metadata_filters labels, non-object, non-string, and >8 keys all return BadRequest.

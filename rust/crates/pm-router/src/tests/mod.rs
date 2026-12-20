@@ -16,17 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use tower::ServiceExt;
 
-enum WorkerFeed {
-    Empty,
-    Notice(Value),
-    Error,
-    Stalled,
-}
-
 struct StubService {
     runtime_result: Result<RuntimeInfo, DomainError>,
     live_error: Option<DomainError>,
-    worker_feed: WorkerFeed,
 }
 
 fn context(member: Option<&str>, role: &str) -> AuthContext {
@@ -217,23 +209,10 @@ impl ReadService for StubService {
 
     async fn worker_broadcasts(
         &self,
-        recipient: Option<&str>,
+        _recipient: Option<&str>,
         _now: f64,
     ) -> Result<Option<Value>, DomainError> {
-        match &self.worker_feed {
-            WorkerFeed::Empty => Ok(None),
-            WorkerFeed::Notice(feed) => {
-                assert_eq!(recipient, Some("agent-Vera-1"));
-                Ok(Some(feed.clone()))
-            }
-            WorkerFeed::Error => {
-                assert_eq!(recipient, Some("Vera"));
-                Err(DomainError::ServiceUnavailable(
-                    "broadcast query failed".into(),
-                ))
-            }
-            WorkerFeed::Stalled => std::future::pending().await,
-        }
+        Ok(None)
     }
 
     async fn list_tasks(
@@ -475,7 +454,6 @@ fn state() -> AppState {
     let service: Arc<dyn ReadService> = Arc::new(StubService {
         runtime_result: Ok(runtime_info()),
         live_error: None,
-        worker_feed: WorkerFeed::Empty,
     });
     AppState::new(service)
 }
@@ -724,7 +702,6 @@ async fn cluster_live_maps_service_errors() {
     let service: Arc<dyn ReadService> = Arc::new(StubService {
         runtime_result: Ok(runtime_info()),
         live_error: Some(DomainError::ServiceUnavailable("dead pool".into())),
-        worker_feed: WorkerFeed::Empty,
     });
     let app = build_router(
         AppState::new(service).with_routes([RouteGroup::ClusterLive].into_iter().collect()),

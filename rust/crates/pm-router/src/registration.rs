@@ -53,6 +53,7 @@ pub fn build_router(state: AppState) -> Router {
                 read_route!(routes::live::cluster_live),
             )
             .route("/api/leaderboard", read_route!(routes::live::leaderboard))
+            .route("/api/verifiers", read_route!(routes::live::verifiers_pool))
             .route("/api/dispatch/queue", read_route!(routes::dispatch::queue));
     }
     if routes.contains(&RouteGroup::Patrol) {
@@ -265,6 +266,10 @@ pub fn build_router(state: AppState) -> Router {
             .route(
                 "/api/admin/maintenance",
                 any(routes::account::admin_maintenance),
+            )
+            .route(
+                "/api/admin/overview",
+                read_route!(routes::account::admin_overview),
             )
             .route("/api/admin/settings", any(routes::account::admin_settings));
     }

@@ -6,6 +6,7 @@ mod http_mcp_contract_pg;
 mod mcp_planner_pg;
 mod settings_pg;
 mod toolkit_pg;
+mod verifiers_admin_pg;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
